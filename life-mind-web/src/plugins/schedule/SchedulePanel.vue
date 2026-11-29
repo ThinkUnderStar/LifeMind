@@ -1,11 +1,11 @@
 <script setup lang="ts">
 /**
- * 日程插件的面板根。四个分段：
- * 今天（按时间看）、日程（按日期看，原来的「全部」并在这里）、重复（规则而不是某一次）、备忘。
+ * 日程插件的面板根。六个分段：
+ * 今天（上面日程、下面待办）、日程（月历，只显示日程）、待办（清单，不分日期）、
+ * 统计（待办完成情况）、重复（规则而不是某一次）、备忘。
  *
- * 「今天」和「日程」不是同一个列表的两种排序，而是两种提问方式：
- * 「接下来这几个小时要做什么」和「25 号那天排了什么、我之前排过什么」。
- * 日历按月翻，所有事项都在日期上，不再单开一个「全部」列表。
+ * 日程和待办是两类东西，不是同一个列表的两种排序：
+ * 日程挂在日期上、会逾期、到点弹通知；待办是一份清单，只有设了截止才提醒逾期。
  *
  * 收到 ui 帧时 store 会改 activeTab 并递增 panelEpoch，这里 watch 到就交给子组件重新取数；
  * params.date 用于「看看 11 月 25 日」这种定位，没有就是今天。
@@ -16,6 +16,8 @@ import { resolvePlugin } from '../../core/plugin-registry'
 import { toDateString } from '../../core/date'
 import DaySpine from './DaySpine.vue'
 import CalendarGrid from './CalendarGrid.vue'
+import TodoTable from './TodoTable.vue'
+import StatsChart from './StatsChart.vue'
 import SeriesList from './SeriesList.vue'
 import MemoList from './MemoList.vue'
 import ItemForm from './ItemForm.vue'
@@ -37,11 +39,17 @@ const active = computed(() => {
  * undefined = 没开；null = 新建；数字 = 编辑这一条。
  */
 const editing = ref<number | null | undefined>(undefined)
-/** 新建表单默认落在哪天。点了日历里的某天再「在这天新建」，不能跳回今天 */
-const formDate = ref(date.value)
+/**
+ * 新建表单预填的日期。点日历里某天再「在这天新建」要带上那一天；
+ * 从页签直接点「新建」则是空串——表单会落在「不定时间」，就是「有空再做」。
+ */
+const formDate = ref('')
+/** 新建默认类型：待办页进来就是 todo，日历「在这天新建」是 schedule */
+const formKind = ref<'schedule' | 'todo'>('schedule')
 
-function add(day?: string) {
-  formDate.value = day || date.value
+function add(day?: string, kind?: 'schedule' | 'todo') {
+  formDate.value = day || ''
+  formKind.value = kind ?? (active.value === 'todos' ? 'todo' : 'schedule')
   editing.value = null
 }
 
@@ -71,6 +79,8 @@ watch(date, () => {
 const TABS = [
   { key: 'day', label: '今天' },
   { key: 'calendar', label: '日程' },
+  { key: 'todos', label: '待办' },
+  { key: 'stats', label: '统计' },
   { key: 'series', label: '重复' },
   { key: 'memo', label: '备忘' },
 ]
@@ -92,6 +102,7 @@ const epoch = computed(() => state.panelEpoch)
         {{ tab.label }}
       </button>
       <span class="pad"></span>
+      <!-- 统计页也能新建：停在图表上想补一条待办，不该先切走页签 -->
       <button v-if="active !== 'series' && active !== 'memo'" class="add" type="button" @click="add()">
         新建
       </button>
@@ -102,10 +113,17 @@ const epoch = computed(() => state.panelEpoch)
         v-if="editing !== undefined"
         :item-id="editing"
         :default-date="formDate"
+        :prefer-kind="formKind"
         @close="editing = undefined"
         @saved="done"
       />
-      <DaySpine v-else-if="active === 'day'" :date="date" :epoch="epoch" @edit="edit" />
+      <DaySpine
+        v-else-if="active === 'day'"
+        :date="date"
+        :epoch="epoch"
+        @edit="edit"
+        @create="add(undefined, $event)"
+      />
       <CalendarGrid
         v-else-if="active === 'calendar'"
         :date="date"
@@ -113,6 +131,13 @@ const epoch = computed(() => state.panelEpoch)
         @edit="edit"
         @create="add"
       />
+      <TodoTable
+        v-else-if="active === 'todos'"
+        :epoch="epoch"
+        @edit="edit"
+        @create="add(undefined, 'todo')"
+      />
+      <StatsChart v-else-if="active === 'stats'" :epoch="epoch" @create="add(undefined, 'todo')" />
       <SeriesList v-else-if="active === 'series'" :epoch="epoch" />
       <MemoList v-else :epoch="epoch" />
     </div>

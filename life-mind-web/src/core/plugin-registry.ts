@@ -44,11 +44,13 @@ export const PLUGIN_MANIFESTS: PluginManifest[] = [
     views: {
       // agent 侧 _TOOL_UI 里登记过的全部 view 值
       week: 'day',
-      // 「全部」页签已并入日程：agent 旧帧的 view=list 落到月历，不再落空
-      list: 'calendar',
+      // agent 旧帧的 view=list 落到待办清单：list 的语义就是清单，
+      // 而日程已经并入月历（view=week/calendar）
+      list: 'todos',
       memo: 'memo',
       reminder: 'day',
-      stats: 'day',
+      // agent 说「看看概览 / 统计」时落到统计柱形图，而不是今天的清单
+      stats: 'stats',
     },
     icon: 'calendar',
   },

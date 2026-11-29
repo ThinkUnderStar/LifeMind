@@ -109,11 +109,6 @@ public class JWTAuthFilter implements WebFilter {
     private static final Duration PLUGINS_TTL = Duration.ofDays(7);
 
     /**
-     * account 服务插件集合接口的路径部分（注意不含 scheme 和 host）。
-     */
-    private static final String PLUGINS_QUERY_PATH = "/user/internal/plugins";
-
-    /**
      * 回源 account 服务查询插件集合的超时时间，与权限一致。
      */
     private static final Duration PLUGINS_QUERY_TIMEOUT = Duration.ofSeconds(3);
@@ -131,17 +126,7 @@ public class JWTAuthFilter implements WebFilter {
     private static final String ACCOUNT_SERVICE_ID = "life-mind-account";
 
     /**
-     * account 服务权限接口的路径部分（注意不含 scheme 和 host）。
-     */
-    private static final String SCOPES_QUERY_PATH = "/user/internal/permissions";
-
-    /**
-     * account 服务令牌版本接口的路径部分（注意不含 scheme 和 host）。
-     */
-    private static final String TOKEN_VERSION_QUERY_PATH = "/user/internal/token-version";
-
-    /**
-     * 回源 account 服务查询令牌版本号的超时时间，与权限一致。
+     * 回源查询令牌版本号的超时时间，与权限一致。
      */
     private static final Duration TOKEN_VERSION_QUERY_TIMEOUT = Duration.ofSeconds(3);
 
@@ -168,6 +153,11 @@ public class JWTAuthFilter implements WebFilter {
      * 回源调用的，调用方是 {@link #fetchScopesFromAccount(String)}（直接走 lb:// 到服务实例，
      * 本来就不经过这条过滤器链），而外部请求由网关 Security 里的 denyAll 挡掉，
      * 放行到授权层依然会被拒绝（fail-closed）。
+     *
+     * <p><b>这一个常量同时承担两个角色</b>：① 白名单判断（外部请求是否该跳过 JWT）；
+     * ② 回源 URI 的 path。两者必须是同一个字符串——历史上这里另有一套
+     * {@code *_QUERY_PATH} 常量，写成了不带服务前缀的 {@code /user/internal/...}，
+     * 导致回源 404、插件集合被降级成空串、网页端所有插件工具失效。别再拆成两份。
      */
     private static final String INTERNAL_PERMISSIONS_PATH = "/life-mind/account/user/internal/permissions";
 
@@ -471,7 +461,7 @@ public class JWTAuthFilter implements WebFilter {
                         //host 为 null 时它直接放行、不走负载均衡，最终请求会打到不存在的地址。
                         .scheme(LB_SCHEME)
                         .host(ACCOUNT_SERVICE_ID)
-                        .path(SCOPES_QUERY_PATH)
+                        .path(INTERNAL_PERMISSIONS_PATH)
                         .queryParam("userId", userId)
                         .build())
                 .retrieve()
@@ -544,7 +534,7 @@ public class JWTAuthFilter implements WebFilter {
                         //scheme 与 host 的写法与权限接口一致，原因见 fetchScopesFromAccount 的注释
                         .scheme(LB_SCHEME)
                         .host(ACCOUNT_SERVICE_ID)
-                        .path(TOKEN_VERSION_QUERY_PATH)
+                        .path(INTERNAL_TOKEN_VERSION_PATH)
                         .queryParam("userId", userId)
                         .build())
                 .retrieve()
@@ -813,7 +803,7 @@ public class JWTAuthFilter implements WebFilter {
                         //scheme 与 host 必须分别设置，原因见 fetchScopesFromAccount 的注释
                         .scheme(LB_SCHEME)
                         .host(ACCOUNT_SERVICE_ID)
-                        .path(PLUGINS_QUERY_PATH)
+                        .path(INTERNAL_PLUGINS_PATH)
                         .queryParam("userId", userId)
                         .build())
                 .retrieve()

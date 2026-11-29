@@ -1,17 +1,16 @@
 <script setup lang="ts">
 /**
- * 月历视图。整月事项只查一次（超过 100 条按后端上限续页），
- * 再把事项按日期归到格子里——格子上的短条和下方明细用的是同一份数据，
- * 不会出现「格子上标了 3 条、点开只有 2 条」。
+ * 月历视图，只显示日程。待办是一份清单，不摊到日期上，在「待办」页签里看。
  *
- * 口径与后端 /item/page 对齐：日程挂在 startTime 那天，待办挂在 dueTime 那天。
- * 没有截止时间、或跨天日程的后续日子都不落格子；跨天的结束时间仍在明细里能看到。
+ * 整月日程只查一次（超过 100 条按后端上限续页），再按 startTime 归到格子里——
+ * 格子上的短条和下方明细用的是同一份数据，不会出现「格子上标了 3 条、点开只有 2 条」。
+ * 全天日程落在当天 00:00；跨天日程的结束时间仍在明细里能看到。
  *
- * 这里不调 /statistics/daily：那个接口排除已取消、口径与列表不同，混用会让
+ * 这里不调 /statistics/daily：那个接口口径与列表不同，混用会让
  * 格子上的数和点开后的条数对不上。
  *
- * 颜色语义（用户口径）：待办黄、已完成的绿、普通日程灰墨；有未完成的逾期待办
- * 那天整格标黄。今天用实心圆 + 浅底高亮，选中仍用更深的底，二者不抢同一档。
+ * 颜色语义：未完成的日程灰墨、逾期深黄、已完成压暗。今天用实心圆 + 浅底高亮，
+ * 选中仍用更深的底，二者不抢同一档。
  */
 import { computed, ref, watch } from 'vue'
 import { completeItem, pageItems } from '../../api/schedule'
@@ -41,15 +40,14 @@ function dateOf(key: string): Date {
   return new Date(y, m - 1, d)
 }
 
-/** 后端排日期的口径：日程看开始时间，待办看截止时间 */
+/** 日程挂在开始时间那天 */
 function keyOf(item: Item): string | null {
-  const raw = item.itemType === 'schedule' ? item.startTime : item.dueTime
-  const date = parseDateTime(raw)
+  const date = parseDateTime(item.startTime)
   return date ? toDateString(date) : null
 }
 
 function rawTime(item: Item): string | null {
-  return item.itemType === 'schedule' ? item.startTime : item.dueTime
+  return item.startTime
 }
 
 const byDay = computed(() => {
@@ -83,9 +81,14 @@ const title = computed(() => {
   return `${y} 年 ${m} 月`
 })
 
+/**
+ * 日程逾期按天算：这一天的安排过了还没勾完成，第二天才算逾期。
+ * 不看时刻——15:00 的会到 16:00 不算没做完，否则会议会被一片红字埋掉。
+ */
 function isOverdue(item: Item): boolean {
-  const due = parseDateTime(item.dueTime)
-  return item.itemType === 'todo' && item.status === 0 && due ? due.getTime() < Date.now() : false
+  if (item.status !== 0) return false
+  const key = keyOf(item)
+  return key ? key < today : false
 }
 
 /** 这一天有没有未完成的逾期待办：整格标黄，比单看短条更容易扫到 */
@@ -98,7 +101,6 @@ function marksOf(key: string) {
   const list = byDay.value.get(key) ?? []
   return list.slice(0, 3).map((item) => ({
     id: item.id,
-    todo: item.itemType === 'todo',
     done: item.status === 1,
     cancelled: item.status === 2,
     overdue: isOverdue(item),
@@ -136,15 +138,12 @@ const detail = computed(() => {
   const list = byDay.value.get(key) ?? []
   const byTime = (a: Item, b: Item) =>
     (parseDateTime(rawTime(a))?.getTime() ?? 0) - (parseDateTime(rawTime(b))?.getTime() ?? 0)
-  const ordered = [
-    ...list.filter((i) => i.itemType === 'schedule').sort(byTime),
-    ...list.filter((i) => i.itemType === 'todo').sort(byTime),
-  ]
+  const ordered = [...list].sort(byTime)
   return { text: dayText(dateOf(key)), list: ordered, total: list.length, key }
 })
 
 function clockOf(item: Item): string {
-  if (item.itemType === 'schedule' && item.allDay === 1) return '全天'
+  if (item.allDay === 1) return '全天'
   return timeText(parseDateTime(rawTime(item)))
 }
 
@@ -168,13 +167,13 @@ async function load() {
     const [y, m] = cursor.value.split('-').map(Number)
     const startDate = toDateString(new Date(y, m - 1, 1))
     const endDate = toDateString(new Date(y, m, 0))
-    const first = await pageItems({ startDate, endDate, pageSize: 100, pageNum: 1 })
+    const first = await pageItems({ itemType: 'schedule', startDate, endDate, pageSize: 100, pageNum: 1 })
     const all = [...first.records]
     // 后端的 pageSize 封顶 100；一个月超过 100 条时按 total/pages 续页，
     // 否则日历后半个月会整片空白且没有任何提示
     const pages = first.pages ?? Math.ceil(first.total / 100)
     for (let page = 2; page <= pages; page += 1) {
-      const more = await pageItems({ startDate, endDate, pageSize: 100, pageNum: page })
+      const more = await pageItems({ itemType: 'schedule', startDate, endDate, pageSize: 100, pageNum: page })
       all.push(...more.records)
     }
     items.value = all
@@ -233,7 +232,6 @@ watch(() => props.epoch, load, { immediate: true })
             v-for="mark in marksOf(cell.key)"
             :key="mark.id"
             class="mark"
-            :data-todo="mark.todo"
             :data-done="mark.done"
             :data-cancelled="mark.cancelled"
             :data-overdue="mark.overdue"
@@ -251,7 +249,7 @@ watch(() => props.epoch, load, { immediate: true })
       </header>
 
       <p v-if="!detail.list.length" class="empty">
-        这天还没有安排。点右下角在这天新建，或者回对话里说一句。
+        这天还没有日程。点下面在这天新建，或者回对话里说一句。
       </p>
 
       <ul v-else class="entries">
@@ -259,25 +257,24 @@ watch(() => props.epoch, load, { immediate: true })
           v-for="item in detail.list"
           :key="item.id"
           class="entry"
-          :data-todo="item.itemType === 'todo'"
           :data-done="item.status === 1"
           :data-overdue="isOverdue(item)"
           :data-cancelled="item.status === 2"
         >
           <span class="clock mono">{{ clockOf(item) }}</span>
-          <span class="kind" :data-todo="item.itemType === 'todo'" aria-hidden="true"></span>
+          <span class="kind" aria-hidden="true"></span>
           <button class="open" type="button" @click="emit('edit', item.id)">
             <span class="title">{{ item.title }}</span>
             <span v-if="item.content || item.location" class="sub">{{ item.content || item.location }}</span>
-            <span v-if="item.endTime && item.itemType === 'schedule'" class="sub">至 {{ item.endTime.slice(11, 16) }}</span>
+            <span v-if="item.endTime" class="sub">至 {{ item.endTime.slice(11, 16) }}</span>
           </button>
           <button
-            v-if="item.itemType === 'todo' && item.status !== 2"
+            v-if="item.status !== 2"
             class="check"
             type="button"
             :data-done="item.status === 1"
             :aria-label="`${item.status === 1 ? '取消完成' : '完成'} ${item.title}`"
-            :title="item.status === 1 ? '取消完成' : '完成'"
+            :title="item.status === 1 ? '设为未完成' : '设为已完成'"
             @click="toggle(item)"
           >{{ item.status === 1 ? '✓' : '' }}</button>
           <span v-else-if="item.status === 2" class="cancelled">已取消</span>
@@ -441,17 +438,13 @@ watch(() => props.epoch, load, { immediate: true })
   min-height: 4px;
 }
 
-/* 普通日程灰墨、待办黄、完成绿、取消淡化；逾期待办用更深的黄 */
+/* 未完成的日程灰墨、逾期深黄、已完成绿、取消淡化 */
 .mark {
   display: block;
   width: 10px;
   height: 3px;
   border-radius: var(--r-pill);
   background: var(--ink-soft);
-}
-
-.mark[data-todo='true'] {
-  background: var(--warn);
 }
 
 .mark[data-overdue='true'] {
@@ -518,13 +511,15 @@ watch(() => props.epoch, load, { immediate: true })
   border-bottom: none;
 }
 
-/* 明细沿用格子的三色：待办黄、完成绿，未完成的逾期待办再深一档 */
-.entry[data-todo='true'] .title {
-  color: var(--warn);
+/* 日程做完是「翻过去了」：压暗 + 删除线比绿色更贴这个意思；
+   勾选与月历短条仍是绿，表示状态本身 */
+.entry[data-done='true'] .title {
+  color: var(--muted-soft);
+  text-decoration: line-through;
 }
 
-.entry[data-done='true'] .title {
-  color: var(--done);
+.entry[data-done='true'] .clock {
+  color: var(--muted-soft);
 }
 
 .entry[data-overdue='true'] .title {
@@ -549,12 +544,6 @@ watch(() => props.epoch, load, { immediate: true })
   margin-top: 6px;
   border-radius: 50%;
   background: var(--ink-soft);
-}
-
-.kind[data-todo='true'] {
-  border: 1px solid var(--warn);
-  border-radius: var(--r-sm);
-  background: transparent;
 }
 
 .entry[data-done='true'] .kind {

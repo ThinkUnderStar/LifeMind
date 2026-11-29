@@ -125,7 +125,16 @@ def _build_config(
         configurable["from_checkpoint_id"] = from_checkpoint_id
     if fork_checkpoint_id:
         configurable["checkpoint_id"] = fork_checkpoint_id
-    return {"configurable": configurable}
+    return {
+        "configurable": configurable,
+        # 递归上限：LangGraph 默认 25 太紧。任务分支每跑一步要过 llm_node → approval_gate
+        # → run_tool 三个 super-step，一条正常的多工具任务（查询 + 修改 + 回查）就要十几步；
+        # 模型多试两轮就会在写最终回复那一刻撞满，抛 GraphRecursionError，
+        # 用户看到的是文字已流出又弹「对话执行失败」。
+        # 真正的止损由 nodes.llm_node 的 _TASK_STEP_LIMIT 负责（收口成一句说明），
+        # 这里只保证它还来得及收口，不会先被图的上限拦下。
+        "recursion_limit": 50,
+    }
 
 
 async def _load_thread_state(

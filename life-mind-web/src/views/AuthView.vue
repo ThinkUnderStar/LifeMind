@@ -557,6 +557,16 @@ function switchWay(next: Way) {
   --muted: #7b7c77;
   --muted-soft: #a8a9a3;
 
+  /*
+   * 这一屏是固定白纸，文字色必须在这里钉死。
+   * base.css 里 input/textarea 是 color: inherit，而上面的局部 --ink 只改了变量、
+   * 没有落到 color 上——深色主题下 body 的 color 是 #e9eae6，于是输入框继承了
+   * 近白色，白底白字，用户敲什么自己都看不见（这就是「输入框字体看不清」）。
+   * 同理 color-scheme 钉成 light，否则浏览器自动填充会按深色方案给字上浅色。
+   */
+  color: var(--ink);
+  color-scheme: light;
+
   position: relative;
   display: grid;
   /*
@@ -1016,13 +1026,31 @@ h1 {
   border: 1px solid rgba(23, 24, 26, 0.11);
   border-radius: 3px;
   background: #fff;
+  /* 显式给足墨色，不靠继承：这一屏不跟随主题，白底就必须配深字 */
+  color: var(--ink);
+  caret-color: var(--ink);
   font-size: 14px;
   transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
 }
 
+/*
+ * 0.28 的墨压在纯白上只有 1.7:1 的对比度，等于没写。
+ * 提到 0.45（≈#949495，约 3.2:1）仍然明显淡于已填内容，但能一眼读到「这里要填什么」。
+ */
 .field::placeholder {
-  /* 比 --muted-soft 再淡一档：placeholder 是提示，不该抢已填内容的视线 */
-  color: rgba(23, 24, 26, 0.28);
+  color: rgba(23, 24, 26, 0.45);
+}
+
+/*
+ * 自动填充时浏览器会按自己的方案给字强制上色（深色主题下就是浅字）。
+ * 这里只把字色拉回墨色；底色交给上面的 color-scheme: light，
+ * 不用 box-shadow 去刷白——那会和 :focus 的墨色描边抢同一个属性，聚焦环就没了。
+ */
+.field:-webkit-autofill,
+.field:-webkit-autofill:hover,
+.field:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--ink);
+  caret-color: var(--ink);
 }
 
 .field:hover:not(:disabled):not(:focus) {

@@ -13,23 +13,24 @@ import { computed, ref, watch } from 'vue'
 import {
   batchGetItems,
   completeItem,
-  dailyStats,
   deleteItem,
   overview,
   pageItems,
   upcomingReminders,
 } from '../../api/schedule'
-import type { DailyStat, Item, Overview, Reminder } from '../../core/types'
-import { addDays, dayText, offsetText, parseDateTime, timeText, toDateString } from '../../core/date'
+import type { Item, Overview, Reminder } from '../../core/types'
+import { dayText, offsetText, parseDateTime, timeText, toDateString } from '../../core/date'
 import { toast } from '../../core/store'
 
 const props = defineProps<{ date: string; epoch: number }>()
-const emit = defineEmits<{ (e: 'edit', id: number): void }>()
+const emit = defineEmits<{
+  (e: 'edit', id: number): void
+  (e: 'create', kind: 'schedule' | 'todo'): void
+}>()
 
 const schedules = ref<Item[]>([])
 const todos = ref<Item[]>([])
 const summary = ref<Overview | null>(null)
-const days = ref<DailyStat[]>([])
 /** 提醒只带 itemId，标题要靠批量取一次；没取到标题的按「某条提醒」显示，不硬编一个空字符串 */
 const soon = ref<Array<Reminder & { title: string }>>([])
 const loading = ref(false)
@@ -49,18 +50,36 @@ const timed = computed(() =>
     .sort((a, b) => (a.startTime ?? '').localeCompare(b.startTime ?? '')),
 )
 
-const overdueCount = computed(() => {
-  const now = Date.now()
-  return todos.value.filter((t) => {
-    const due = parseDateTime(t.dueTime)
-    return due ? due.getTime() < now : false
-  }).length
-})
-
-function isOverdue(todo: Item): boolean {
-  const due = parseDateTime(todo.dueTime)
-  return due ? due.getTime() < Date.now() : false
+/**
+ * 待办逾期按「天」算：过了截止那天还没勾完才算，当天的截止时间过了不标红。
+ * 日程不进逾期——它的时间一过就自动按下（见 doneOf），不会留下未完成的过期日程。
+ */
+function isOverdue(item: Item): boolean {
+  if (item.status !== 0) return false
+  const due = parseDateTime(item.dueTime)
+  return due ? toDateString(due) < today : false
 }
+
+/**
+ * 日程过了开始时刻就自动按下完成按钮，这是展示态，不改库：
+ * 人没来得及勾的会不该一直挂着「未完成」，但也不该擅自在库里替他标记完成。
+ * 全天日程按当天 23:59 算，结束时刻比开始晚的按结束算。
+ */
+function isAutoDone(item: Item): boolean {
+  if (item.itemType !== 'schedule' || item.status === 1) return false
+  const raw = item.endTime || item.startTime
+  const at = parseDateTime(raw)
+  if (!at) return false
+  if (item.allDay === 1) return toDateString(at) < today
+  return at.getTime() < Date.now()
+}
+
+/** 日程的完成态：手动勾过、或时间已过自动按下 */
+function doneOf(item: Item): boolean {
+  return item.status === 1 || isAutoDone(item)
+}
+
+const overdueCount = computed(() => todos.value.filter(isOverdue).length)
 
 function clockOf(item: Item): string {
   return timeText(parseDateTime(item.startTime))
@@ -77,22 +96,17 @@ function subOf(item: Item): string {
 async function load() {
   loading.value = true
   try {
-    const [day, pending, stats, upcoming, daily] = await Promise.all([
+    const [day, pending, stats, upcoming] = await Promise.all([
       pageItems({ date: props.date, itemType: 'schedule', pageSize: 100 }),
-      // 待办不按日期取：它们没有「必须安排在几点」，只按截止时间挂在今天并不合理，
-      // 「今天」这一屏要看到的是「今天还能做掉哪些」
+      // 待办是一份清单，不按日期取：今天这一屏看到的是「还能做掉哪些」
       pageItems({ itemType: 'todo', status: 0, pageSize: 100 }),
       isToday.value ? overview() : Promise.resolve(null),
-      // 提醒与统计只对「今天」有意义：翻到别的日期时看的是那一天的历史，不是未来七天
+      // 提醒只对「今天」有意义：翻到别的日期时看的是那一天的历史，不是未来七天
       isToday.value ? upcomingReminders(7) : Promise.resolve([]),
-      isToday.value
-        ? dailyStats(toDateString(addDays(new Date(), -6)), toDateString(new Date()))
-        : Promise.resolve([]),
     ])
     schedules.value = day.records
     todos.value = pending.records
     summary.value = stats
-    days.value = daily
 
     // 提醒只有 itemId，标题得另取一次；一条都没取到标题也要能把时间显示出来
     const ids = [...new Set(upcoming.map((r) => r.itemId))]
@@ -112,9 +126,13 @@ async function load() {
   }
 }
 
-async function toggle(todo: Item) {
+/**
+ * 完成 / 取消完成。日程与待办共用：后端的 doComplete 只看 status，不分类型；
+ * 日程做完同样要取消未发送的提醒，这一点也由后端统一处理。
+ */
+async function toggle(item: Item) {
   try {
-    await completeItem(todo.id, todo.status !== 1)
+    await completeItem(item.id, item.status !== 1)
     await load()
   } catch (error) {
     toast(error instanceof Error ? error.message : '没改成', 'error')
@@ -129,18 +147,6 @@ async function remove(item: Item) {
     toast(error instanceof Error ? error.message : '没删掉', 'error')
   }
 }
-
-/** 近 7 天：柱高 = 当天待办完成率。没有待办的那天留一条基线，表示「那天无事」，不是「没取到」 */
-const bars = computed(() =>
-  days.value.map((d) => ({
-    key: d.date,
-    rate: d.todoCount ? d.todoDoneCount / d.todoCount : 0,
-    title: `${d.date.slice(5)}：日程 ${d.scheduleCount} 条，待办 ${d.todoDoneCount}/${d.todoCount}`,
-    bare: d.todoCount === 0,
-  })),
-)
-
-const weekDone = computed(() => days.value.reduce((sum, d) => sum + d.todoDoneCount, 0))
 
 function whenText(raw: string): string {
   const date = parseDateTime(raw)
@@ -158,17 +164,11 @@ watch(() => [props.date, props.epoch], load, { immediate: true })
       <h2 class="day">{{ isToday ? '今天' : heading }}</h2>
       <p class="meta">
         <template v-if="isToday">{{ heading }} · </template>
-        {{ schedules.length }} 项日程 · {{ todos.length }} 个待办
+        {{ schedules.length }} 项已安排 · {{ todos.length }} 条待办
         <!-- 后端给的就是 0~100 的百分数，不是 0~1，别再乘 100 -->
         <template v-if="summary"> · 本周完成 {{ Math.round(summary.weekCompletionRate ?? 0) }}%</template>
       </p>
 
-      <!-- 近 7 天完成率：七个细柱，不画坐标轴也不标数字，扫一眼就能看出这周是松是紧 -->
-      <div v-if="isToday && bars.length" class="week" :title="`近 7 天完成 ${weekDone} 条待办`">
-        <span v-for="b in bars" :key="b.key" class="bar" :data-bare="b.bare" :title="b.title">
-          <i :style="{ height: `${Math.max(b.rate * 100, 6)}%` }"></i>
-        </span>
-      </div>
     </header>
 
     <p v-if="loading" class="empty">正在取这一天的安排…</p>
@@ -178,31 +178,58 @@ watch(() => [props.date, props.epoch], load, { immediate: true })
         这一天还是空的。在对话里说一句「{{ isToday ? '今天下午三点开会' : heading + '下午三点开会' }}」就会出现在这里，提醒也会一起排上。
       </p>
 
+      <div class="sect-head">
+        <h3 class="sec">日程</h3>
+        <button class="add-one" type="button" @click="emit('create', 'schedule')">＋ 加日程</button>
+      </div>
+
       <ul v-if="allDay.length" class="allday">
-        <li v-for="item in allDay" :key="item.id">
+        <li v-for="item in allDay" :key="item.id" :data-done="doneOf(item)">
+          <button
+            class="check"
+            type="button"
+            :data-on="doneOf(item)"
+            :aria-label="`${doneOf(item) ? '取消完成' : '完成'} ${item.title}`"
+            :title="doneOf(item) ? '设为未完成' : '设为已完成'"
+            @click="toggle(item)"
+          ></button>
           <span class="allday-tag">全天</span>
-          <span class="title">{{ item.title }}</span>
+          <button class="open" type="button" @click="emit('edit', item.id)">
+            <span class="title">{{ item.title }}</span>
+          </button>
         </li>
       </ul>
 
       <!-- 脊柱本体：一条竖线贯穿，节点落在线上 -->
       <ol v-if="timed.length" class="axis">
-        <li v-for="item in timed" :key="item.id" class="slot">
+        <li v-for="item in timed" :key="item.id" class="slot" :data-done="doneOf(item)">
           <span class="clock mono">{{ clockOf(item) }}</span>
           <span class="dot" aria-hidden="true"></span>
           <button class="content open" type="button" @click="emit('edit', item.id)">
             <span class="title">{{ item.title }}</span>
             <span v-if="subOf(item)" class="sub">{{ subOf(item) }}</span>
           </button>
+          <button
+            class="check"
+            type="button"
+            :data-on="doneOf(item)"
+            :aria-label="`${doneOf(item) ? '取消完成' : '完成'} ${item.title}`"
+            :title="doneOf(item) ? '设为未完成' : '设为已完成'"
+            @click="toggle(item)"
+          ></button>
           <button class="kill" type="button" title="删除" @click="remove(item)">×</button>
         </li>
       </ol>
 
-      <section v-if="todos.length" class="todos">
+      <div class="sect-head">
         <h3 class="sec">
           待办
-          <span v-if="overdueCount" class="overdue">{{ overdueCount }} 个已逾期</span>
+          <span v-if="overdueCount" class="overdue">{{ overdueCount }} 条已逾期</span>
         </h3>
+        <button class="add-one" type="button" @click="emit('create', 'todo')">＋ 加待办</button>
+      </div>
+
+      <section v-if="todos.length" class="todos">
         <ul>
           <li v-for="todo in todos" :key="todo.id" class="todo" :data-overdue="isOverdue(todo)">
             <button class="check" type="button" :aria-label="`完成 ${todo.title}`" @click="toggle(todo)" />
@@ -266,42 +293,22 @@ watch(() => [props.date, props.epoch], load, { immediate: true })
   font-size: var(--t-sm);
 }
 
+/* 全天日程是多列并排的短条，勾选要跟文字基线对齐，不能沿用时间轴的 5px 缩进 */
+.allday .check {
+  margin-top: 0;
+}
+
+.allday li[data-done='true'] .title {
+  color: var(--muted-soft);
+  text-decoration: line-through;
+}
+
 .allday-tag {
   font-size: var(--t-xs);
   color: var(--muted);
   border: 1px solid var(--rule);
   border-radius: var(--r-sm);
   padding: 0 4px;
-}
-
-/* 近 7 天完成率。柱高是「当天待办完成了多少」，没有待办的日子只剩一条基线 */
-.week {
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  height: 18px;
-  margin-top: 9px;
-}
-
-.bar {
-  display: flex;
-  align-items: flex-end;
-  width: 5px;
-  height: 100%;
-}
-
-.bar i {
-  display: block;
-  width: 100%;
-  min-height: 2px;
-  background: var(--signal);
-  opacity: 0.45;
-  border-radius: 1px;
-}
-
-.bar[data-bare='true'] i {
-  background: var(--rule);
-  opacity: 1;
 }
 
 /* 行内容本身是按钮：点开就能编辑，不必先选中再找「编辑」 */
@@ -339,7 +346,9 @@ button.open:hover .title {
 .slot {
   position: relative;
   display: grid;
-  grid-template-columns: 52px 12px minmax(0, 1fr) 18px;
+  /* 末两列是勾选与删除：勾选常驻（用户要能一眼看到「这条能标记完成」），
+     删除仍只在悬停时出现，两者不抢同一格 */
+  grid-template-columns: 52px 12px minmax(0, 1fr) 16px 18px;
   align-items: start;
   gap: 0;
   padding: 6px 0;
@@ -437,7 +446,15 @@ button.open:hover .title {
   color: var(--alert);
 }
 
+.sect-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  margin-top: var(--s4);
+}
+
 .sec {
+  flex: 1;
   display: flex;
   align-items: baseline;
   gap: var(--s2);
@@ -445,8 +462,17 @@ button.open:hover .title {
   font-weight: 500;
   color: var(--muted);
   padding-bottom: var(--s2);
-  margin-bottom: var(--s2);
   border-bottom: 1px solid var(--rule);
+}
+
+.add-one {
+  font-size: var(--t-xs);
+  color: var(--signal);
+  padding-bottom: var(--s2);
+}
+
+.add-one:hover {
+  color: var(--ink);
 }
 
 /* 逾期归土黄（与日历同一口径），陶土红只留给删除这类不可逆操作 */
@@ -468,11 +494,51 @@ button.open:hover .title {
   margin-top: 5px;
   border: 1.5px solid var(--rule-strong);
   border-radius: 50%;
-  transition: border-color var(--dur) var(--ease);
+  position: relative;
+  flex: none;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
 }
 
 .check:hover {
   border-color: var(--signal);
+}
+
+/* 已完成用日历里同一个绿：勾选、月历短条、明细标题三处同一口径，
+   不要让「完成」在同一个插件里出现两种颜色 */
+.check[data-on='true'] {
+  background: var(--done);
+  border-color: var(--done);
+}
+
+.check[data-on='true']::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 0px;
+  width: 3px;
+  height: 6px;
+  border: solid var(--on-signal);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(42deg);
+}
+
+/* 做完的日程整条压暗：不再和「还没做」的条目抢注意力，但仍然可读、可点回去改 */
+.slot[data-done='true'] .clock,
+.slot[data-done='true'] .title {
+  color: var(--muted-soft);
+}
+
+.slot[data-done='true'] .title {
+  text-decoration: line-through;
+}
+
+.slot[data-done='true'] .sub {
+  opacity: 0.55;
+}
+
+.slot[data-done='true'] .dot {
+  background: var(--done);
+  border-color: var(--done);
 }
 
 .todo .content {

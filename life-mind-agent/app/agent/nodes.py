@@ -31,6 +31,7 @@ Agent 图节点集合（add_node 注册 17 个：编号 N1–N16，外加 gate �
    message_id 过滤删除后重写，或从 MySQL 全量重建索引。
 """
 import asyncio
+import datetime
 import json
 import logging
 import uuid
@@ -79,7 +80,7 @@ logger = logging.getLogger(__name__)
 # 正常切分后的 chunk 远小于这个值，这里只是最后一道保险。
 MEMORY_TEXT_MAX_BYTES = 16384
 
-# 用户级长期记忆在 store 里的命名空间，常量由 agent_tools.py 唯一定义、这里 import。
+# 用户级长期记忆在 store 里的命名空间，常量由 tools/agent_tools/memory.py 唯一定义、这里 import。
 # 不在本模块另立一份：「写记忆」在 tools、「读记忆」在这里，两份各写一次漏改其中一处，
 # 表现是「记忆写进去了但永远搜不到」，且不会报错。
 
@@ -176,10 +177,14 @@ async def _render_task_system_message(task_list: List[TaskItem]) -> SystemMessag
 
     planner 初始化、assemble 每装配一步都会调它，用当时的 task_list 重新渲染：
     未完成任务带 id / 状态，已完成任务带结果，执行层模型据此知道还能调哪些任务。
+    同时注入现算的当前时间（{now}）——任务目标里的「明天下午三点」要靠它换算成绝对日期。
     返回全新的 SystemMessage（无 id），调用方整表替换 task_messages[0] 即可。
     """
     rendered = await TASK_EXECUTION_SYSTEM_PROMPT.ainvoke(
-        {"task_list": task_list_to_executor_prompt(task_list)}
+        {
+            "now": _now_text(),
+            "task_list": task_list_to_executor_prompt(task_list),
+        }
     )
     return SystemMessage(content=rendered.to_string())
 
@@ -414,6 +419,27 @@ async def relevant_user_memories(state: State, config: RunnableConfig) -> dict:
     return {"relevant_user_memories": user_memories}
 
 
+# 单条任务内最多让执行模型跑多少步（一步 = 一次带工具的模型调用）。
+# 撞上就收口：不再调模型，直接产出说明文本，让 route_after_llm 判为无 tool_calls 走 check_step。
+# 为什么需要：LangGraph 默认 recursion_limit 是 25，一次「猜日期 → 查列表 → 再猜」的空转
+# 能在写最终回复那一刻把它撞满，抛 GraphRecursionError，前端表现是「文字已流出又弹失败」。
+# 8 步足够覆盖正常的多工具任务（查 + 改 + 回查约 3~4 步），留给空转的余量不超过一条任务的量。
+_TASK_STEP_LIMIT = 8
+
+
+def _ai_turns_in_current_task(task_messages: List[BaseMessage]) -> int:
+    """数本条任务里执行模型已经产出的 AI 轮数。
+
+    task_messages 结构是 [system(任务清单快照), human(任务目标), ai, tool, ai, ...]；
+    assemble 每装配一条新任务都会再追加一个 human，所以只看最后一个 human 之后的部分。
+    """
+    last_human = 0
+    for i, message in enumerate(task_messages):
+        if isinstance(message, HumanMessage):
+            last_human = i
+    return sum(1 for message in task_messages[last_human:] if isinstance(message, AIMessage))
+
+
 async def llm_node(state: State, config: RunnableConfig) -> Dict:
     """
     调用带工具的执行模型，跑一个任务步。
@@ -437,6 +463,25 @@ async def llm_node(state: State, config: RunnableConfig) -> Dict:
     # 插件集合来自网关注入的请求头，由服务层写进 configurable；
     # 缺失时为空串，此时只绑定内置工具（fail-closed：宁可少一个插件）
     enabled_plugins = (config.get("configurable") or {}).get("enabled_plugins", "")
+
+    # 止损：本条任务已经反复跑了很多步还没收尾，再转下去只会把 recursion_limit 耗在空转上。
+    # 这里不再调模型，直接补一条无 tool_calls 的说明，交给 route_after_llm → check_step 正常收口：
+    # 任务会被置 done、result 写这句说明，队列继续或进 finalize，用户看到的是「没做成 + 原因」
+    # 而不是一句「对话执行失败」。
+    if _ai_turns_in_current_task(state.task_messages) >= _TASK_STEP_LIMIT:
+        logger.warning(
+            "任务 %s 已执行 %d 步仍未收尾，触发步数止损",
+            state.running_task_id, _TASK_STEP_LIMIT,
+        )
+        return {
+            "task_messages": [
+                *state.task_messages,
+                AIMessage(
+                    content="这条我试了几轮还是没定下来，先停在这里。"
+                            "你把要办的事说得再具体一点（比如时间、对象），我接着做。"
+                ),
+            ]
+        }
 
     response = None
     chat_llm_with_tools = ChatLlmWithToolsManager.get_chat_llm_with_tools(enabled_plugins)
@@ -561,6 +606,35 @@ async def run_tool(state: State, config: RunnableConfig) -> Dict:
     enabled_plugins = config.get("configurable", {}).get("enabled_plugins", "")
     messages = []
 
+    # 当前任务目标：插件工具用它补齐模型漏填的可选参数（例如日程工具从「提前半小时提醒」
+    # 里解析出 remind_offsets，模型稳定不填这个参数）。编排层只负责把上下文递下去，
+    # 怎么用由插件自己决定——这里不出现任何具体插件的知识。
+    #
+    # 原话也要一起递：planner 生成的 goal 是概括（「把 10:45 的项目进度会议提醒记进日程」），
+    # 会把「提前半小时」这类约束揉掉，只从 goal 里解析就会漏。用户原话才是权威口径，
+    # 插件拿它当第一来源，goal 作退路。
+    task_goal = next(
+        (task.goal for task in task_list
+         if task.id == state.running_task_id and task.goal),
+        "",
+    )
+    user_input = next(
+        (m.content for m in reversed(state.messages)
+         if isinstance(m, HumanMessage) and isinstance(m.content, str) and m.content.strip()),
+        "",
+    )
+    injected: dict = {}
+    if task_goal:
+        injected["current_task_goal"] = task_goal
+    if user_input:
+        injected["current_user_input"] = user_input
+    tool_config = config
+    if injected:
+        tool_config = {
+            **config,
+            "configurable": {**(config.get("configurable") or {}), **injected},
+        }
+
     if not last_ai_message:
         logger.info("工具运行节点获取到的最后一条消息对象不为AI发的消息")
         return {}
@@ -633,7 +707,7 @@ async def run_tool(state: State, config: RunnableConfig) -> Dict:
                 continue
 
         try:
-            result = await tool.ainvoke(tool_args, config=config)
+            result = await tool.ainvoke(tool_args, config=tool_config)
         except Exception:
             logger.error("工具执行出现非预期异常：tool=%s", tool_name, exc_info=True)
             messages.append(ToolMessage(
@@ -721,12 +795,29 @@ async def recall(state: State, config: RunnableConfig) -> Dict:
     )
     return {"relevant_session_memories": session_memories_to_str(documents)}
 
+
+# 北京时间不用另做时区换算：agent 与用户在同一台机器上部署，进程本地时间就是用户看到的时间。
+# 若以后 cross-region 部署，这里换成 zoneinfo 的固定时区即可，别在模板里硬写「北京时间」。
+_WEEKDAY_TEXT = "一二三四五六日"
+
+
+def _now_text() -> str:
+    """渲染给系统提示词看的「当前时间」文本，如 `2026-11-29 09:40 周日`。
+
+    每轮现算，不缓存、不进 State：时间会随会话推进变化，
+    缓存进 checkpoint 会让下一次续聊拿到上一轮的时间。
+    """
+    now = datetime.datetime.now()
+    return f"{now:%Y-%m-%d %H:%M} 周{_WEEKDAY_TEXT[now.weekday()]}"
+
+
 async def context_build(state: State) -> Dict:
     """汇合两个并行记忆分支，把结果渲染进唯一那条 SystemMessage。
 
     读 relevant_user_memories / relevant_session_memories 两个字段，填进
-    SYSTEM_PROMPT_TEMPLATE 的 {memories} / {session_recall}；沿用原 SystemMessage 的 id
-    覆盖而非追加，保证项目恒一条 system（add_messages 按 id 合并，id 变了会多出第二条）。
+    SYSTEM_PROMPT_TEMPLATE 的 {memories} / {session_recall}，并现算 {now} 一起渲染；
+    沿用原 SystemMessage 的 id 覆盖而非追加，保证项目恒一条 system
+    （add_messages 按 id 合并，id 变了会多出第二条）。
 
     是否纯对话不在这里判断 —— 那是 graph.py 里 route_after_context 条件边的职责，
     按 state.type 分 responder（1）或 planner（2）。本节点不碰 messages 里的其他消息。
@@ -739,6 +830,7 @@ async def context_build(state: State) -> Dict:
     # ainvoke 是异步的，必须 await；返回 StringPromptValue，要 .to_string() 才是 str
     system_prompt = await SYSTEM_PROMPT_TEMPLATE.ainvoke(
         {
+            "now": _now_text(),
             "memories": relevant_user_memories,
             "session_recall": relevant_session_memories,
         }
@@ -825,7 +917,16 @@ async def planner(state: State,config: RunnableConfig) -> Dict:
     # 同 gate：langchain_core 1.x 只接受 list[BaseMessage]，单个消息对象会报错。
     # 判据必须走 system message，塞进 PlannerOutput 的 schema 说明里模型不读
     # （实测会产出英文 snake_case goal、并把没查过的事实编进 goal）。
-    output = await planner_llm.ainvoke([SystemMessage(content=PLANNER_SYSTEM_PROMPT), state.messages[-1]])
+    # 当前时间跟着判据一起给：用户说「明天下午三点」时，让 planner 直接把绝对日期写进 goal，
+    # 而不是把「明天」原样传下去——执行层是小模型，换算相对时间的能力很弱，容易直接拒做。
+    planner_system = (
+        f"{PLANNER_SYSTEM_PROMPT}\n\n"
+        f"【当前时间】\n现在是 {_now_text()}。\n"
+        "目标里出现「今天」「明天」「后天」「下周一」「月底」「半小时后」这类相对时间时，"
+        "先按这个时间换算成具体的日期时间，再写进 goal；不要在 goal 里保留「明天」这种相对说法，"
+        "也不要为此多建一条「确认今天是几号」的任务。"
+    )
+    output = await planner_llm.ainvoke([SystemMessage(content=planner_system), state.messages[-1]])
 
     # 添加任务
     async with session_scope() as db:

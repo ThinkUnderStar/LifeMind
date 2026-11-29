@@ -2,14 +2,14 @@
 Agent 工具包。
 
 外部统一从 `app.agent.tools` 导入，不要直接写内部模块路径（如
-`app.agent.tools.agent_tools`）：按职责拆文件时，调用方不用跟着改。
+`app.agent.tools.agent_tools.memory`）：按职责拆文件时，调用方不用跟着改。
 
-两个模块：
+两个子包：
 - agent_tools：agent 自身的内置工具（记忆读写、任务清单、联网搜索），
-  不属于任何服务插件，所有用户都可用；
+  不属于任何服务插件，所有用户都可用；内部再按 memory / tasks / web 分开；
 - service_tools：组件服务工具，每个工具都归属某个插件（当前只有日程插件），
   由 `service_catalog.SERVICE_TOOLS` 登记「插件 key → 工具对象」，
-  只有用户启用该插件时才会绑定给模型。
+  只有用户启用该插件时才会绑定给模型；内部按 items / batch / series / memo 分开。
 
 工具对象本身不必都从本包取，但同包内模块之间（以及 service_catalog）请走这里，
 这样新增插件时只需要在下面补一段导出。

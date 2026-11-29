@@ -141,8 +141,13 @@ public class ItemServiceImpl implements ItemService {
                     "requestId 已被占用（对应事项可能已被删除），请换一个 requestId 重试");
         }
 
-        // 有偏移才建提醒；null 与空列表都表示「不提醒」——创建时没有「保留原设置」这回事
-        if (request.getRemindOffsets() != null && !request.getRemindOffsets().isEmpty()) {
+        // 提醒口径按类型分流：日程要用户明确给了偏移才建「到点提醒」；
+        // 待办只要设了截止时间就建一条「逾期提醒」（偏移在 rebuildForItem 里固定为 0），
+        // 前端对待办不传 offsets，所以不能用「offsets 非空」当闸门
+        boolean shouldBuildReminder = TYPE_TODO.equals(item.getItemType())
+                ? item.getDueTime() != null
+                : (request.getRemindOffsets() != null && !request.getRemindOffsets().isEmpty());
+        if (shouldBuildReminder) {
             reminderService.rebuildForItem(userId, item, request.getRemindOffsets());
         }
 
@@ -180,14 +185,18 @@ public class ItemServiceImpl implements ItemService {
             requireReminderFeasible(item, effectiveOffsets);
         } else if (timeChanged) {
             List<Integer> pending = pendingOffsets(userId, item.getId());
-            if (!pending.isEmpty()) {
-                if (baseTimeOf(item) == null) {
-                    // 时间被清掉了，算不出提醒时刻。留着旧提醒会在错误的时间响
+            if (baseTimeOf(item) == null) {
+                // 时间被清掉了，算不出提醒时刻。留着旧提醒会在错误的时间响
+                if (!pending.isEmpty()) {
                     reminderService.cancelPending(userId, item.getId());
                     log.info("事项时间已清空，取消待发送提醒：itemId={}", item.getId());
-                } else {
-                    effectiveOffsets = pending;
                 }
+            } else if (!pending.isEmpty()) {
+                effectiveOffsets = pending;
+            } else if (TYPE_TODO.equals(item.getItemType())) {
+                // 待办新设了截止时间、但此前没有提醒（历史数据或从「不定时间」改过来）：
+                // 按逾期口径补一条 offset=0。日程仍严格按「有偏移才提醒」，不在这里凭空建
+                effectiveOffsets = List.of(0);
             }
         }
 
@@ -548,9 +557,13 @@ public class ItemServiceImpl implements ItemService {
             return;
         }
 
+        // updateById 默认跳过 null 字段，靠它清不掉 completed_time，
+        // 必须显式 set null（与 clearColumnsInDb 同一道理）
         item.setStatus(STATUS_PENDING);
-        item.setCompletedTime(null);
-        itemWrapperService.updateById(item);
+        itemWrapperService.update(new LambdaUpdateWrapper<ScheduleItem>()
+                .eq(ScheduleItem::getId, item.getId())
+                .set(ScheduleItem::getStatus, STATUS_PENDING)
+                .set(ScheduleItem::getCompletedTime, null));
         // 刻意不恢复已取消的提醒：分不清用户是「手滑取消勾选」还是「重新开始做」，
         // 擅自恢复会在用户没预期的时候弹提醒。要重新提醒请重新保存提醒设置
     }

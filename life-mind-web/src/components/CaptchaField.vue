@@ -94,12 +94,23 @@ onMounted(refresh)
   border: 1px solid rgba(23, 24, 26, 0.11);
   border-radius: 3px;
   background: #fff;
+  /* 与 AuthView 的字段同口径：显式深墨 + 深色光标，不靠继承 */
+  color: var(--ink);
+  caret-color: var(--ink);
   font-size: 14px;
   transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
 }
 
 .field::placeholder {
-  color: rgba(23, 24, 26, 0.28);
+  color: rgba(23, 24, 26, 0.45);
+}
+
+/* 自动填充时把字色拉回墨色，底色交给 color-scheme，不抢 :focus 的描边 */
+.field:-webkit-autofill,
+.field:-webkit-autofill:hover,
+.field:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--ink);
+  caret-color: var(--ink);
 }
 
 .field:hover:not(:disabled):not(:focus) {

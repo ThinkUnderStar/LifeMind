@@ -1,41 +1,52 @@
 <script setup lang="ts">
 /**
- * 事项表单：新建与编辑共用一张。
+ * 事项表单。日程与待办是两类东西，入口决定默认类型，顶部也可以自己改：
+ * - 日程：必须挂日期，占一段时间，到点弹窗提醒；过了日子没勾会显示逾期。
+ * - 待办：一份清单，时间可空（「有空再做」），设了截止时间就只提醒逾期，不到点弹窗。
  *
- * 为什么按「类型」分支而不是做成一个万能表单：日程问的是「几点到几点」，
- * 待办问的是「什么时候之前」——同一张表单里同时放开始/结束/截止三个时间，
- * 用户每次都要先判断哪个该填。切换类型只留当前类型需要的字段。
- *
- * 编辑时先取详情（`GET /item/{id}`）而不是拿列表行回填：列表不带 remindOffsets，
- * 用列表行回填会把「提前 15 分钟」这类设置悄悄抹掉。
+ * 编辑时沿用记录原本的类型：后端 update 不接受改类型，只会按原类型解释传上来的时间字段。
+ * 所以编辑旧待办要把时间写到 dueTime，日程写到 startTime/endTime，不能统一塞 startTime。
  */
 import { computed, onMounted, ref } from 'vue'
-import { cancelItem, createItem, deleteItem, getItem, updateItem } from '../../api/schedule'
+import { cancelItem, completeItem, createItem, deleteItem, getItem, updateItem } from '../../api/schedule'
 import type { ItemCreatePayload } from '../../api/schedule'
 import type { Item } from '../../core/types'
 import { parseDateTime, toDateString } from '../../core/date'
 import { toast } from '../../core/store'
 
-const props = defineProps<{ itemId: number | null; defaultDate?: string }>()
+const props = defineProps<{
+  itemId: number | null
+  /** 新建时预填的日期：点日历某天「在这天新建」会带过来 */
+  defaultDate?: string
+  /** 新建时默认类型：从「待办」页进来的就是 todo，其余是 schedule */
+  preferKind?: 'schedule' | 'todo'
+}>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved'): void }>()
 
 const editing = computed(() => props.itemId !== null)
+const kind = ref<'schedule' | 'todo'>(props.preferKind ?? 'schedule')
 
-const kind = ref<'schedule' | 'todo'>('schedule')
 const title = ref('')
 const location = ref('')
 const note = ref('')
-const date = ref(props.defaultDate || toDateString(new Date()))
-const start = ref('09:00')
-const end = ref('10:00')
-const dueDate = ref(props.defaultDate || toDateString(new Date()))
-const dueClock = ref('18:00')
-const allDay = ref(false)
+/** 空串 = 不定时间。日程不允许空（必须挂日期），待办空串就是「有空再做」 */
+const date = ref(props.defaultDate || '')
+/** 空串 = 全天/当天结束前，日程表示全天，待办表示「当天结束前」 */
+const clock = ref(props.defaultDate ? '09:00' : '')
+const end = ref('')
+/** 日程默认勾「到点」——到点弹通知；待办不弹到点，永远空数组 */
 const offsets = ref<number[]>([0])
+
+const isSchedule = computed(() => kind.value === 'schedule')
+const hasTime = computed(() => !!date.value.trim())
+const allDay = computed(() => hasTime.value && !clock.value)
+/** 只有日程能设到点提醒；待办的逾期提醒由后端扫描，不在这张表里配 */
+const canRemind = computed(() => isSchedule.value && hasTime.value)
 
 const loading = ref(false)
 const saving = ref(false)
 const status = ref(0)
+const originalStatus = ref(0)
 /** 取消是单向的（后端幂等但不可逆），所以做成两段：点一次只把按钮换成「确认取消」 */
 const arming = ref<'' | 'cancel' | 'delete'>('')
 
@@ -47,9 +58,9 @@ const OFFSETS = [
   { value: 60, label: '1 小时前' },
 ]
 
-function clock(date: Date): string {
+function clockOf(value: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return `${pad(value.getHours())}:${pad(value.getMinutes())}`
 }
 
 function fill(item: Item) {
@@ -57,26 +68,22 @@ function fill(item: Item) {
   title.value = item.title
   location.value = item.location ?? ''
   note.value = item.content ?? ''
-  allDay.value = item.allDay === 1
   status.value = item.status
+  originalStatus.value = item.status
   offsets.value = item.remindOffsets ?? []
 
-  if (item.itemType === 'todo') {
-    const due = parseDateTime(item.dueTime)
-    if (due) {
-      dueDate.value = toDateString(due)
-      dueClock.value = clock(due)
-    }
-    return
+  const at = parseDateTime(item.itemType === 'schedule' ? item.startTime : item.dueTime)
+  if (at) {
+    date.value = toDateString(at)
+    // 全天日程的 startTime 存在当天 00:00，界面要还原成「全天」而不是 00:00
+    clock.value = item.itemType === 'schedule' && item.allDay === 1 ? '' : clockOf(at)
+  } else {
+    date.value = ''
+    clock.value = ''
   }
 
-  const begin = parseDateTime(item.startTime)
-  if (begin) {
-    date.value = toDateString(begin)
-    start.value = clock(begin)
-  }
   const finish = parseDateTime(item.endTime)
-  end.value = finish ? clock(finish) : ''
+  end.value = finish ? clockOf(finish) : ''
 }
 
 onMounted(async () => {
@@ -92,6 +99,18 @@ onMounted(async () => {
   }
 })
 
+/** 切换类型时把提醒口径归位：日程默认到点，待办清空（不弹到点） */
+function pickKind(next: 'schedule' | 'todo') {
+  if (kind.value === next) return
+  kind.value = next
+  end.value = ''
+  offsets.value = next === 'schedule' ? [0] : []
+  if (next === 'schedule' && !date.value) {
+    date.value = props.defaultDate || toDateString(new Date())
+    clock.value = '09:00'
+  }
+}
+
 function toggleOffset(value: number) {
   const set = new Set(offsets.value)
   if (set.has(value)) set.delete(value)
@@ -99,30 +118,77 @@ function toggleOffset(value: number) {
   offsets.value = [...set].sort((a, b) => a - b)
 }
 
+/** 从「不定时间」切到有时间：给个今天 09:00 的起点，让用户直接改 */
+function pickTime() {
+  date.value = props.defaultDate || toDateString(new Date())
+  clock.value = '09:00'
+}
+
+function toggleAllDay() {
+  clock.value = clock.value ? '' : '09:00'
+  if (!clock.value) end.value = ''
+}
+
+/**
+ * 加结束默认给一小时。
+ * 不能直接抄开始时刻——后端要求结束必须晚于开始，抄过去等于一保存就报错。
+ * 23 点之后没有「一小时后」，退到 23:59。
+ */
+function addEnd() {
+  const [hour, minute] = (clock.value || '09:00').split(':').map(Number)
+  end.value = hour >= 23 ? '23:59' : `${String(hour + 1).padStart(2, '0')}:${String(minute || 0).padStart(2, '0')}`
+}
+
+function dropTime() {
+  date.value = ''
+  clock.value = ''
+  end.value = ''
+}
+
 async function save() {
   const name = title.value.trim()
   if (!name) return toast('先写个标题', 'error')
+  if (isSchedule.value && !hasTime.value) return toast('日程要选一天，待办才可以不设时间', 'error')
 
   const payload: ItemCreatePayload = {
     itemType: kind.value,
     title: name,
     content: note.value.trim() || undefined,
-    location: kind.value === 'schedule' ? location.value.trim() || undefined : undefined,
     allDay: allDay.value ? 1 : 0,
-    remindOffsets: offsets.value,
+    // 待办永远不带 remindOffsets：它不弹到点通知，逾期提醒由后端扫描截止时刻
+    remindOffsets: canRemind.value ? offsets.value : [],
   }
 
-  if (kind.value === 'schedule') {
-    payload.startTime = `${date.value} ${allDay.value ? '00:00' : start.value}:00`
-    if (!allDay.value && end.value) payload.endTime = `${date.value} ${end.value}:00`
-  } else if (dueClock.value) {
-    payload.dueTime = `${dueDate.value} ${dueClock.value}:00`
+  /** 需要显式写成 null 的字段：updateById 跳过 null，不清就会留着上一次的值 */
+  const clears: string[] = []
+  const place = location.value.trim()
+
+  if (isSchedule.value) {
+    payload.startTime = `${date.value} ${clock.value || '00:00'}:00`
+    if (clock.value && end.value) payload.endTime = `${date.value} ${end.value}:00`
+    else clears.push('endTime')
+    if (place) payload.location = place
+    else clears.push('location')
+  } else {
+    // 待办只填日期不填时刻，按「当天结束前」算
+    if (hasTime.value) payload.dueTime = `${date.value} ${clock.value || '23:59'}:00`
+    else clears.push('dueTime')
+    // 待办没有地点；从日程改过来时要把旧值清掉
+    clears.push('location', 'startTime', 'endTime')
   }
 
   saving.value = true
   try {
-    if (props.itemId === null) await createItem(payload)
-    else await updateItem({ ...payload, id: props.itemId })
+    if (props.itemId === null) {
+      await createItem(payload)
+    } else {
+      await updateItem({ ...payload, id: props.itemId, clearFields: clears })
+      // 状态不在 update 的入参里：后端用 /item/complete 单独改，并且会连带取消未发送的提醒。
+      if (status.value !== originalStatus.value) {
+        await completeItem(props.itemId, status.value === 1)
+        originalStatus.value = status.value
+      }
+    }
     toast(editing.value ? '已更新' : '已记下')
     emit('saved')
   } catch (error) {
@@ -142,7 +208,7 @@ async function kill() {
   try {
     if (kind.value === 'schedule') await cancelItem(props.itemId)
     else await deleteItem(props.itemId)
-    toast(kind.value === 'schedule' ? '日程已取消' : '待办已删除')
+    toast(kind.value === 'schedule' ? '已取消' : '已删除')
     emit('saved')
   } catch (error) {
     toast(error instanceof Error ? error.message : '没改成', 'error')
@@ -153,7 +219,7 @@ async function kill() {
 }
 
 const killLabel = computed(() => {
-  if (!arming.value) return kind.value === 'schedule' ? '取消日程' : '删除待办'
+  if (!arming.value) return kind.value === 'schedule' ? '取消这条' : '删除'
   return arming.value === 'cancel' ? '确认取消？不可恢复' : '确认删除？'
 })
 </script>
@@ -161,61 +227,90 @@ const killLabel = computed(() => {
 <template>
   <div class="form">
     <header class="head">
-      <h2>{{ editing ? '编辑' : kind === 'schedule' ? '新建日程' : '新建待办' }}</h2>
+      <h2>{{ editing ? '编辑' : '新建' }}{{ kind === 'schedule' ? '日程' : '待办' }}</h2>
       <button class="shut" type="button" title="关闭" aria-label="关闭" @click="emit('close')">×</button>
     </header>
 
     <p v-if="loading" class="hint">正在取这一条…</p>
 
     <template v-else>
-      <nav v-if="!editing" class="kinds" aria-label="类型">
-        <button type="button" :aria-current="kind === 'schedule'" @click="kind = 'schedule'">日程</button>
-        <button type="button" :aria-current="kind === 'todo'" @click="kind = 'todo'">待办</button>
-      </nav>
+      <!-- 类型只在新建时可选：编辑改类型会被后端按原类型解释，写脏数据 -->
+      <div v-if="!editing" class="row">
+        <span>类型</span>
+        <div class="chips">
+          <button class="chip" type="button" :aria-pressed="kind === 'schedule'" @click="pickKind('schedule')">
+            日程
+          </button>
+          <button class="chip" type="button" :aria-pressed="kind === 'todo'" @click="pickKind('todo')">
+            待办
+          </button>
+        </div>
+      </div>
 
       <label class="row">
         <span>标题</span>
-        <input v-model="title" class="field" type="text" maxlength="100" placeholder="要做什么" />
+        <input v-model="title" class="field" type="text" maxlength="100" :placeholder="kind === 'schedule' ? '要做什么' : '要做的事'" />
       </label>
 
-      <template v-if="kind === 'schedule'">
-        <label class="row">
-          <span>日期</span>
-          <input v-model="date" class="field" type="date" />
-        </label>
-        <div class="row">
-          <span>时间</span>
-          <template v-if="allDay">
-            <span class="pad muted">全天</span>
-          </template>
-          <template v-else>
-            <input v-model="start" class="field narrow" type="time" />
-            <span class="dash">–</span>
-            <input v-model="end" class="field narrow" type="time" />
-          </template>
-          <button
-            class="chip"
-            type="button"
-            :aria-pressed="allDay"
-            @click="allDay = !allDay"
-          >
-            全天
-          </button>
+      <!-- 状态放在标题下面而不是塞进页脚：它是「这条事办没办完」，属于内容本身 -->
+      <div v-if="editing && status !== 2" class="row">
+        <span>状态</span>
+        <div class="chips">
+          <button class="chip" type="button" :aria-pressed="status === 0" @click="status = 0">未完成</button>
+          <button class="chip" type="button" :aria-pressed="status === 1" @click="status = 1">已完成</button>
         </div>
-        <label class="row">
-          <span>地点</span>
-          <input v-model="location" class="field" type="text" maxlength="100" placeholder="可空" />
-        </label>
-      </template>
+      </div>
 
-      <template v-else>
-        <div class="row">
-          <span>截止</span>
-          <input v-model="dueDate" class="field narrow" type="date" />
-          <input v-model="dueClock" class="field narrow" type="time" />
-          <button class="chip" type="button" @click="dueClock = ''">不设时段</button>
+      <!--
+        日程：日期必填，时刻可空（全天），可加结束。
+        待办：时间可空；设了就是截止时间，过了会提醒逾期。
+      -->
+      <div class="row times">
+        <span>{{ kind === 'schedule' ? '日期' : '截止' }}</span>
+        <template v-if="hasTime">
+          <input v-model="date" class="field date" type="date" />
+          <input v-if="clock" v-model="clock" class="field clock" type="time" />
+          <span v-else class="pad muted">{{ kind === 'schedule' ? '全天' : '当天结束前' }}</span>
+          <div class="chips">
+            <button class="chip" type="button" @click="toggleAllDay">
+              {{ clock ? (kind === 'schedule' ? '全天' : '只到当天') : '定时刻' }}
+            </button>
+            <button
+              v-if="kind === 'todo' || !editing"
+              class="chip"
+              type="button"
+              :title="kind === 'schedule' ? '日程必须挂日期，不能清' : '清掉截止，变成「有空再做」'"
+              @click="dropTime"
+            >
+              不定
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <span class="pad muted">{{ kind === 'schedule' ? '选一天' : '不定时间' }}</span>
+          <div class="chips">
+            <button class="chip" type="button" @click="pickTime">
+              {{ kind === 'schedule' ? '选日期' : '加个截止' }}
+            </button>
+          </div>
+        </template>
+      </div>
+
+      <!-- 结束时刻只有日程有意义：待办只有一个截止点，不占时间段 -->
+      <div v-if="kind === 'schedule' && hasTime && clock" class="row">
+        <span>结束</span>
+        <input v-if="end" v-model="end" class="field clock" type="time" />
+        <span v-else class="pad muted">不占时间段</span>
+        <div class="chips">
+          <button v-if="end" class="chip" type="button" @click="end = ''">清除</button>
+          <button v-else class="chip" type="button" @click="addEnd">加结束</button>
         </div>
-      </template>
+      </div>
+
+      <label v-if="kind === 'schedule'" class="row">
+        <span>地点</span>
+        <input v-model="location" class="field" type="text" maxlength="100" placeholder="可空" />
+      </label>
 
       <label class="row top">
         <span>备注</span>
@@ -224,7 +319,7 @@ const killLabel = computed(() => {
 
       <div class="row top">
         <span>提醒</span>
-        <div class="chips">
+        <div v-if="canRemind" class="chips">
           <button
             v-for="item in OFFSETS"
             :key="item.value"
@@ -236,6 +331,11 @@ const killLabel = computed(() => {
             {{ item.label }}
           </button>
         </div>
+        <span v-else class="noremind">
+          {{ kind === 'todo'
+            ? (hasTime ? '待办不弹到点通知；过了截止时间还没做完会提醒。' : '设了截止时间，逾期才会提醒。')
+            : '选一天就能设到点提醒，到点会弹通知。' }}
+        </span>
       </div>
 
       <footer class="foot">
@@ -292,27 +392,6 @@ const killLabel = computed(() => {
 
 .shut:hover {
   color: var(--ink);
-  background: var(--paper-sunken);
-}
-
-.kinds {
-  display: flex;
-  gap: var(--s4);
-  padding: 2px 0 var(--s2);
-  border-bottom: 1px solid var(--rule);
-  margin-bottom: var(--s2);
-}
-
-.kinds button {
-  font-size: var(--t-sm);
-  color: var(--muted);
-  padding: 3px 0;
-  border-bottom: 1px solid transparent;
-}
-
-.kinds button[aria-current='true'] {
-  color: var(--ink);
-  border-bottom-color: var(--ink);
 }
 
 .hint {
@@ -330,8 +409,7 @@ const killLabel = computed(() => {
   font-size: var(--t-sm);
 }
 
-.row + .row,
-.kinds + .row {
+.row + .row {
   border-top: 1px solid var(--rule);
 }
 
@@ -343,6 +421,11 @@ const killLabel = computed(() => {
   flex: 0 0 42px;
   color: var(--muted);
   padding-top: 6px;
+}
+
+/* 时间行东西最多：日期、时刻、两个胶囊。面板能拖到 320 宽，窄了就让胶囊换行 */
+.times {
+  flex-wrap: wrap;
 }
 
 .field {
@@ -360,6 +443,21 @@ const killLabel = computed(() => {
   border-color: var(--rule-strong);
 }
 
+/*
+ * 两个时间框的宽度不是随手给的：
+ * 日期框 112px 时 Chrome 自带的日历图标会把「2026/11/29」最后一位压住，
+ * 132px 才刚好放得下整串；时刻框只要 5 个字符，96px 足够，省下的宽度留给日期。
+ */
+.field.date {
+  flex: 1 1 132px;
+  min-width: 116px;
+}
+
+.field.clock {
+  flex: 0 1 96px;
+  min-width: 84px;
+}
+
 .field.narrow {
   flex: 0 1 112px;
 }
@@ -370,12 +468,15 @@ const killLabel = computed(() => {
   line-height: 1.6;
 }
 
-.dash {
-  color: var(--muted-soft);
-}
-
 .muted {
   color: var(--muted);
+}
+
+.noremind {
+  flex: 1;
+  font-size: var(--t-xs);
+  line-height: 1.6;
+  color: var(--muted-soft);
 }
 
 .pad {

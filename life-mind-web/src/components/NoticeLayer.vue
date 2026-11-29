@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
  * 到点提醒。这是「网页内弹窗」的落地形态：不做全屏遮罩，
- * 用户正在读一段回复时，全屏遮罩会把他按在原地；右下角一块不遮挡正文的卡片更合适。
+ * 用户正在读一段回复时，全屏遮罩会把他按在原地；屏幕上方居中的一张卡片更容易被看到。
  *
- * 只显示最新一条。多条堆叠会把屏幕右下角糊满，而提醒的价值在「知道有这件事」，
+ * 只显示最新一条。多条堆叠会把屏幕上方糊满，而提醒的价值在「知道有这件事」，
  * 不在「一次看完」——剩下的数量用一行小字说明，点开去通知箱看全量。
  */
 import { computed } from 'vue'
@@ -33,8 +33,11 @@ const rest = computed(() => Math.max(0, state.notices.length - 1))
 <style scoped>
 .notice {
   position: fixed;
-  right: var(--s4);
-  bottom: var(--s4);
+  /* 屏幕上方居中：left 50% 加负一半宽度，比 translateX 更稳——
+     入场动画要用 transform 做位移，两者叠在同一属性上会互相覆盖 */
+  top: var(--s4);
+  left: 50%;
+  margin-left: -152px;
   width: 304px;
   padding: var(--s3) var(--s4) var(--s3) var(--s3);
   border-left: 3px solid var(--signal);
@@ -91,6 +94,6 @@ const rest = computed(() => Math.max(0, state.notices.length - 1))
 .rise-enter-from,
 .rise-leave-to {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(-8px);
 }
 </style>

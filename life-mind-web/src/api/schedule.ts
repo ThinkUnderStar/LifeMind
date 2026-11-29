@@ -60,6 +60,12 @@ export interface ItemCreatePayload {
   tags?: string
   remindOffsets?: number[]
   requestId?: string
+  /**
+   * 仅 update 用：把字段真正写成 null。
+   * `updateById` 会跳过 null（那是「不改」的语义），清空结束时间/截止时间只能走这里。
+   * 后端支持 content / location / endTime / dueTime / tags 五个。
+   */
+  clearFields?: string[]
 }
 
 export function createItem(payload: ItemCreatePayload): Promise<Item> {

@@ -47,6 +47,15 @@ public class ReminderServiceImpl implements ReminderService {
     private static final int STATUS_CANCELLED = 2;
 
     /**
+     * 事项类型：日程 / 待办。
+     *
+     * <p>提醒口径按类型分流：日程按用户设的提前量在「开始时刻 - 偏移」弹；
+     * 待办不弹「即将到期」，只在截止时刻弹一条「已逾期未完成」。
+     */
+    private static final String TYPE_SCHEDULE = "schedule";
+    private static final String TYPE_TODO = "todo";
+
+    /**
      * 提醒内容的时刻格式：只到分钟，用户不需要秒
      */
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("MM-dd HH:mm");
@@ -114,12 +123,19 @@ public class ReminderServiceImpl implements ReminderService {
                     item.getId(), item.getItemType(), offsets);
             return;
         }
-        if (offsets == null || offsets.isEmpty()) {
+
+        // 按类型分流：日程用用户设的提前量；待办不弹「即将到期」，
+        // 只在截止时刻弹一条「已逾期未完成」，所以偏移固定 0、与调用方传什么都不相干。
+        // 这也让「设了截止时间的待办」不依赖前端传 offsets 就能拿到逾期提醒。
+        List<Integer> effectiveOffsets = TYPE_TODO.equals(item.getItemType())
+                ? List.of(0)
+                : offsets;
+        if (effectiveOffsets == null || effectiveOffsets.isEmpty()) {
             return;
         }
 
         LocalDateTime now = LocalDateTime.now();
-        List<ScheduleReminder> rows = offsets.stream()
+        List<ScheduleReminder> rows = effectiveOffsets.stream()
                 .filter(Objects::nonNull)
                 // 去重后排序：同一偏移配两次没有意义，排序让插入顺序稳定、便于排查
                 .distinct()
@@ -236,10 +252,10 @@ public class ReminderServiceImpl implements ReminderService {
      * <p>两者都没有时返回 null——算不出触发时刻就不该建提醒。
      */
     private LocalDateTime resolveBaseTime(ScheduleItem item) {
-        if ("schedule".equals(item.getItemType())) {
+        if (TYPE_SCHEDULE.equals(item.getItemType())) {
             return item.getStartTime();
         }
-        if ("todo".equals(item.getItemType())) {
+        if (TYPE_TODO.equals(item.getItemType())) {
             return item.getDueTime();
         }
         return null;
@@ -279,14 +295,16 @@ public class ReminderServiceImpl implements ReminderService {
     }
 
     private NotificationEvent buildEvent(ScheduleReminder reminder, ScheduleItem item) {
-        boolean schedule = "schedule".equals(item.getItemType());
+        boolean schedule = TYPE_SCHEDULE.equals(item.getItemType());
 
         NotificationEvent event = new NotificationEvent();
         event.setUserId(reminder.getUserId());
         // type 用 schedule 而不是 itemType：通知服务按 type 分类展示，
         // 「待办」在用户眼里也是日程服务的一部分
         event.setType("schedule");
-        event.setTitle(schedule ? "日程提醒" : "待办提醒");
+        // 待办在截止时刻弹的是「已逾期」而不是「即将到期」：到点的这一刻事情还没做完，
+        // 提醒的语义是催办，不是预告；日程则是在开始前按用户设的提前量预告
+        event.setTitle(schedule ? "日程提醒" : "待办逾期提醒");
         event.setContent(buildContent(item, schedule, reminder.getRemindTime()));
         // 系统通知没有发送者
         event.setSenderId(null);
@@ -313,6 +331,6 @@ public class ReminderServiceImpl implements ReminderService {
         if (schedule) {
             return String.format("「%s」即将开始（%s）", title, remindTime.format(TIME_FORMATTER));
         }
-        return String.format("「%s」即将到期（%s）", title, remindTime.format(TIME_FORMATTER));
+        return String.format("「%s」已逾期未完成（截止 %s）", title, remindTime.format(TIME_FORMATTER));
     }
 }

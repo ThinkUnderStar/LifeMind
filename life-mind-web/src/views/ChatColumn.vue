@@ -231,6 +231,62 @@ function beginSettle(ms = 1400) {
   )
 }
 
+/* ---- 上滑自动翻历史 ---------------------------------------------------- */
+const olderBusy = ref(false)
+// 并发闸：一次上滑会连发好几个 scroll，不加锁会用同一个 before_id 重复请求
+let olderLoading = false
+
+/**
+ * 滚到接近顶部就补上一页。
+ * 关键是插入后的锚定：往数组前面插内容时 scrollTop 数值不变，视觉上却被推下去一屏，
+ * 所以插入前记下 scrollHeight，插入后把新增高度补进 scrollTop，视口就钉在原地不动。
+ */
+async function loadOlderAuto() {
+  const el = streamEl.value
+  if (!el || olderLoading) return
+  if (!state.historyHasMore || !state.historyCursor) return
+  if (el.scrollTop > 80) return
+  olderLoading = true
+  olderBusy.value = true
+  const prevHeight = el.scrollHeight
+  const prevTop = el.scrollTop
+  try {
+    await loadOlder()
+    await nextTick()
+    const grown = el.scrollHeight - prevHeight
+    if (grown > 0) {
+      markProgrammatic()
+      el.scrollTop = prevTop + grown
+    }
+  } catch {
+    // loadOlder 内部已经 toast 过，这里只负责解锁
+  } finally {
+    olderLoading = false
+    olderBusy.value = false
+  }
+}
+
+/**
+ * 首屏兜底：消息少到不足一屏时没有滚动条，也就没有 scroll 事件可用，
+ * 但历史可能还没取完。内容不溢出就继续往前补，最多 5 次，防异常时死循环。
+ */
+async function fillViewport() {
+  for (let i = 0; i < 5; i += 1) {
+    const el = streamEl.value
+    if (!el) return
+    if (!state.historyHasMore || !state.historyCursor) return
+    if (el.scrollHeight > el.clientHeight + 24) return
+    const before = el.scrollHeight
+    try {
+      await loadOlder()
+    } catch {
+      return
+    }
+    await nextTick()
+    if (el.scrollHeight <= before) return
+  }
+}
+
 function onScroll() {
   // 自己滚的，不改贴底意愿
   if (programmatic) return
@@ -249,6 +305,8 @@ function onScroll() {
   }
   // 距底 60px 内算「贴着底部」。留一点余量，避免中文换行、任务行出现时抖动误判
   stick.value = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+  // 翻到顶附近就把上一页自动补上，用户不需要点任何按钮
+  if (el.scrollTop < 80) void loadOlderAuto()
 }
 
 /** 把视图拉到最新一条。force 用于切会话/主动发消息：无视之前是否滚过，一律回到底部 */
@@ -326,7 +384,12 @@ onBeforeUnmount(() => {
 // loadOlder 往数组前面插历史、末尾那条不变，不会触发，看历史时位置保持不动。
 watch(
   () => state.messages[state.messages.length - 1]?.key ?? null,
-  () => nextTick(() => scrollToEnd()),
+  () =>
+    nextTick(() => {
+      scrollToEnd()
+      // 消息不够一屏时没有滚动条，上滑加载永远触发不了，这里先把视口填满
+      void fillViewport()
+    }),
 )
 
 function submit() {
@@ -365,6 +428,14 @@ function autoGrow(event: Event) {
 
     <template v-else>
     <div ref="streamEl" class="stream" @scroll="onScroll">
+      <!-- 自动翻历史时的顶部提示。sticky + 零高：贴在滚动口顶部，但不占内容高度，
+           插入更早的消息时不会因为提示出现/消失而多跳一次 -->
+      <div v-if="olderBusy" class="older-hint" aria-live="polite">
+        <span class="older-pill">
+          <span class="loading-mark" aria-hidden="true"></span>
+          正在加载更早的消息…
+        </span>
+      </div>
      <div ref="bodyEl" class="stream-body">
       <div v-if="!state.messages.length" class="intro">
         <h1>说一件事，它替你去记。</h1>
@@ -521,7 +592,9 @@ function autoGrow(event: Event) {
               :class="{ on: state.webSearch }"
               type="button"
               :aria-pressed="state.webSearch"
-              :title="state.webSearch ? '本会话联网已开启，可用搜索查最新信息' : '本会话联网已关闭，点一下开启'"
+              :title="state.chatMode === 'chat'
+                ? '纯对话模式不支持联网，切到工作模式可开启'
+                : state.webSearch ? '本会话联网已开启，可用搜索查最新信息' : '本会话联网已关闭，点一下开启'"
               @click="toggleWebSearch"
             >
               <UiIcon name="globe" :size="15" />
@@ -565,15 +638,6 @@ function autoGrow(event: Event) {
                 </button>
               </div>
             </div>
-
-            <button
-              v-if="state.historyHasMore"
-              class="btn btn-text older"
-              type="button"
-              @click="loadOlder"
-            >
-              更早的消息
-            </button>
           </div>
 
           <button
@@ -685,6 +749,40 @@ function autoGrow(event: Event) {
 
 @keyframes chat-loading-spin {
   to { transform: rotate(360deg); }
+}
+
+/* 顶部「正在加载更早的消息」提示。
+   sticky 让它贴在滚动口顶部而不是跟着内容滚走；高度为 0 所以不占内容高度，
+   提示出现/消失都不会让 scrollHeight 变化，插入时的锚定就不会被它打乱。 */
+.older-hint {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  height: 0;
+  pointer-events: none;
+}
+
+.older-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  padding: 3px 10px 3px 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-pill);
+  background: var(--paper-raised);
+  color: var(--muted);
+  font-size: var(--t-xs);
+  line-height: 1.6;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 4%);
+}
+
+.older-pill .loading-mark {
+  width: 11px;
+  height: 11px;
+  border-width: 1.5px;
 }
 
 /* 头像在正文侧边，不在上方——消息谁说的靠位置和头像就够，不必再占一行标签 */
@@ -968,10 +1066,6 @@ function autoGrow(event: Event) {
   align-items: center;
   gap: var(--s2) var(--s3);
   min-width: 0;
-}
-
-.older {
-  padding: 0;
 }
 
 .left-ops .btn-text {

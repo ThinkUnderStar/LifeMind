@@ -329,7 +329,9 @@ function readSessionPrefs(): Map<number, SessionPrefs> {
       const sid = Number(key)
       if (!Number.isInteger(sid) || sid < 0 || !value || typeof value !== 'object') continue
       map.set(sid, {
-        webSearch: value.webSearch === true,
+        // 纯对话那条线不绑任何工具，联网开了也搜不了：旧偏好里残留的
+        // chat + webSearch:true 一律读成关闭，免得按钮亮着、实际什么都不搜
+        webSearch: value.chatMode === 'chat' ? false : value.webSearch === true,
         permission: value.permission === 'full' ? 'full' : 'normal',
         // 只有明确写了 chat 才算纯对话，脏值一律回落到 work（宁可多干活也不静默吞任务）
         chatMode: value.chatMode === 'chat' ? 'chat' : 'work',
@@ -377,7 +379,15 @@ function adoptDraftPrefs(sid: number) {
 
 /** 切一次联网开关，只影响当前会话 */
 export function toggleWebSearch() {
-  setSessionPrefs(state.sessionId ?? 0, { webSearch: !getSessionPrefs(state.sessionId).webSearch })
+  const prefs = getSessionPrefs(state.sessionId)
+  // 纯对话走 responder，那条线不绑任何工具，web_search 根本调不到。
+  // 与其让按钮亮着却搜不了，不如直接拦住并说清怎么开。
+  // 只拦「关→开」：历史数据里若已是 chat+开启，仍然允许关掉。
+  if (prefs.chatMode === 'chat' && !prefs.webSearch) {
+    toast('纯对话模式无法开启联网，切到工作模式再开启', 'info')
+    return
+  }
+  setSessionPrefs(state.sessionId ?? 0, { webSearch: !prefs.webSearch })
 }
 
 /** 切当前会话的信任程度：full 下敏感工具不弹确认卡，直接执行 */
@@ -388,9 +398,15 @@ export function setAgentPermission(permission: AgentPermission) {
 /**
  * 切当前会话的运行模式：chat 只聊天不动手（后端 gate 仍拦违规，判出的任务不执行）。
  * 只影响当前会话，切走再切回来还保持原样。
+ *
+ * 切进纯对话必须顺手把联网关掉：纯对话走 responder，那条线不绑任何工具，
+ * 联网开关传下去也没人接。留着开状态只会让用户以为在搜。
+ * 切回工作时不自动恢复——联网属于「这一轮要不要查外部」，让它保持关闭更可预期。
  */
 export function setChatMode(mode: ChatMode) {
-  setSessionPrefs(state.sessionId ?? 0, { chatMode: mode })
+  const patch: Partial<SessionPrefs> = { chatMode: mode }
+  if (mode === 'chat') patch.webSearch = false
+  setSessionPrefs(state.sessionId ?? 0, patch)
 }
 
 /* =========================== 提示 =========================== */
