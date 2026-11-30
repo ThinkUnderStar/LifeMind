@@ -6,11 +6,13 @@
 抽成依赖而不是每个路由手写一遍：多一个接口就多一次复制，
 而这类校验一旦某处漏写，就是越权读别人的会话。
 """
+import hmac
 from typing import Optional
 
 from fastapi import Depends, Header
 
 from app.client.base import Identity
+from app.core.settings import settings
 from app.exception.exceptions import BusinessException
 
 
@@ -50,6 +52,21 @@ async def current_identity(
     但降权方向只能是「更小」，不能是「更大」。
     """
     return Identity.of(user_id, roles=roles, scopes=scopes)
+
+
+async def require_internal_token(
+        token: Optional[str] = Header(default=None, alias="X-Internal-Token"),
+) -> None:
+    """服务间内部接口的鉴权：只认共享密钥，不看用户身份头。
+
+    内部接口（如健康服务定时任务调情绪日记生成）没有登录用户上下文，
+    走 current_user_id 会 401；但也不能因为没有用户就裸奔——
+    密钥从 Nacos 的 INTERNAL_API_TOKEN 读，留空时 fail-closed 一律拒绝。
+    用 compare_digest 而不是 ==：避免按字节比较泄漏密钥前缀。
+    """
+    expected = (settings.INTERNAL_API_TOKEN or "").strip()
+    if not expected or not token or not hmac.compare_digest(token.strip(), expected):
+        raise BusinessException(message="内部接口未授权", code=401)
 
 
 async def current_plugins(

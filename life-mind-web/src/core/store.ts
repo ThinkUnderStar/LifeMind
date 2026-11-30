@@ -41,6 +41,12 @@ export interface UiMessage {
   taskBindId?: string | null
   /** 这一轮排了哪几步、各自走到哪；流式时由 tasks 帧整表覆盖，历史消息按 bind id 回填 */
   tasks?: AgentTask[]
+  /**
+   * 消息创建时间。历史消息取后端 create_time（ISO 风格），
+   * 本地新建的用 Date.toISOString()。只用于聊天流里的时间分隔条，
+   * 不参与排序——顺序永远以数组下标为准。
+   */
+  createTime?: string | null
 }
 
 /**
@@ -941,6 +947,7 @@ async function reconcileReplyOnce(sid: number): Promise<boolean> {
       streaming: false,
       taskBindId: backendLast.task_bind_id,
       tasks: backendLast.task_bind_id ? tasksByBind.get(backendLast.task_bind_id) : undefined,
+      createTime: backendLast.create_time,
     }
     // 末尾那条未落库的 assistant（空气泡或半截）直接换成后端完整回复，否则追加
     const tail = state.messages[state.messages.length - 1]
@@ -1029,6 +1036,7 @@ export async function openSession(id: number, silent = false): Promise<boolean> 
         streaming: false,
         taskBindId: m.task_bind_id,
         tasks: m.task_bind_id ? tasksByBind.get(m.task_bind_id) : undefined,
+        createTime: m.create_time,
       }))
     state.historyCursor = page.next_before_id
     state.historyHasMore = page.has_more
@@ -1067,6 +1075,7 @@ export async function loadOlder(): Promise<void> {
         taskBindId: m.task_bind_id,
         // 任务清单只随会话整体取一次（含更早的轮次），翻历史时直接查这份分组
         tasks: m.task_bind_id ? tasksByBind.get(m.task_bind_id) : undefined,
+        createTime: m.create_time,
       }))
     state.messages = [...older, ...state.messages]
     state.historyCursor = page.next_before_id
@@ -1158,6 +1167,9 @@ function handleEvent(evt: SseEvent, replyKey: string | null, sid: number) {
       break
 
     case 'done':
+      // 只落 streaming 标志。空气泡清理放到 send/respond 的 finally：
+      // done 之后同一轮可能还有 recoverAfterExpiry 等逻辑按 replyKey 找这条消息，
+      // 在这里直接删会让它找不到，正常的「先工具后文本」回复也会被误伤。
       if (reply) reply.streaming = false
       break
 
@@ -1220,7 +1232,7 @@ async function recoverAfterExpiry(sid: number, replyKey: string | null): Promise
 /** 追加一条空的 AI 回复占位，返回它的 key（用 key 而不是对象，避免持有非响应式原始引用） */
 function pushReply(run: SessionRun): string {
   const key = nextKey()
-  run.messages.push({ key, id: null, role: 'assistant', content: '', streaming: true })
+  run.messages.push({ key, id: null, role: 'assistant', content: '', streaming: true, createTime: new Date().toISOString() })
   return key
 }
 
@@ -1247,7 +1259,7 @@ export async function send(text: string): Promise<void> {
   const prefs = getSessionPrefs(sid)
   const run = ensureRun(sid)
   persistSelected(sid)
-  run.messages.push({ key: nextKey(), id: null, role: 'user', content, streaming: false })
+  run.messages.push({ key: nextKey(), id: null, role: 'user', content, streaming: false, createTime: new Date().toISOString() })
   const replyKey = pushReply(run)
   run.replyKey = replyKey
   run.lastSeq = -1
@@ -1286,10 +1298,10 @@ export async function send(text: string): Promise<void> {
   } finally {
     const reply = findReply(run.messages, replyKey)
     if (reply) reply.streaming = false
-    // 挂了确认卡：这一轮还没结束，只是等人批。send 时建的那条回复气泡还没写字，
-    // 而 replyKey 马上要清空、resume 时 respond() 会自己新建一条——
-    // 这里不删就是一条永远空着的气泡，界面看起来像多回复了一条。删掉它。
-    if (!aborted && run.pending && reply && !reply.content) {
+    // 整轮结束（含挂确认卡）：还没吐出一个字就收尾的气泡不能留，
+    // 否则下一轮 pushReply 时界面上会叠出两个 AI 头像，刷新后才消失。
+    // 放在 finally 而不是 done 帧：图可能在 done 之后还有对账逻辑要按 replyKey 找消息。
+    if (!aborted && reply && !reply.content) {
       run.messages = run.messages.filter((m) => m.key !== replyKey)
     }
     // 中断的这轮要留住 replyKey，pagehide 时才能把半截文本写进快照
@@ -1342,7 +1354,11 @@ export async function respond(choice: 'approve' | 'reject', editContent?: string
     }
   } finally {
     const reply = findReply(run.messages, replyKey)
-    if (reply) reply.streaming = false
+    if (reply) {
+      reply.streaming = false
+      // 同 send：整轮没吐字就收尾，删掉空气泡，避免和下一轮叠成两个头像
+      if (!aborted && !reply.content) run.messages = run.messages.filter((m) => m.key !== replyKey)
+    }
     if (!aborted) run.replyKey = null
     run.streaming = false
     run.controller = null
@@ -1364,7 +1380,11 @@ export function stop() {
   run.controller = null
   run.streaming = false
   const reply = findReply(run.messages, run.replyKey)
-  if (reply) reply.streaming = false
+  if (reply) {
+    reply.streaming = false
+    // 用户在上游还没吐出一个字时就点了停止：这个空气泡留着会和下一轮叠成两个头像
+    if (!reply.content) run.messages = run.messages.filter((m) => m.key !== run.replyKey)
+  }
   run.replyKey = null
   dropSnapshot(run.sessionId)
   syncActive(run)
@@ -1393,9 +1413,10 @@ export async function rewrite(messageId: number, content: string): Promise<void>
     return
   }
 
-  const user: UiMessage = { key: nextKey(), id: null, role: 'user', content: text, streaming: false }
+  const now = new Date().toISOString()
+  const user: UiMessage = { key: nextKey(), id: null, role: 'user', content: text, streaming: false, createTime: now }
   const replyKey = nextKey()
-  const reply: UiMessage = { key: replyKey, id: null, role: 'assistant', content: '', streaming: true }
+  const reply: UiMessage = { key: replyKey, id: null, role: 'assistant', content: '', streaming: true, createTime: now }
 
   let begun = false
   const begin = () => {

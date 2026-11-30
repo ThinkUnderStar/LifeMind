@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -133,4 +133,34 @@ class ArchiveSessionDto(BaseModel):
 
     conversation_id: int = Field(..., description="会话ID")
     archived: bool = Field(..., description="true-归档（从默认列表移除） false-取消归档")
+
+
+class EmotionDiaryMessageDto(BaseModel):
+    """直接传入模式的单条用户消息（调用方已自己取好消息时用）。"""
+
+    role: str = Field(..., description="角色；服务端只采信 user，其余一律丢弃")
+    content: str = Field(..., description="消息正文")
+    create_time: Optional[str] = Field(
+        default=None, description="消息时间 ISO 串；仅用于模型判断先后，缺省不影响生成",
+    )
+
+
+class EmotionDiaryGenerateDto(BaseModel):
+    """情绪日记生成请求（服务间内部接口，不面向前端）。
+
+    两种模式二选一：
+    - 传 user_id + date：agent 直接查自己的 MySQL，取这一天该用户的所有 user 消息；
+      推荐定时任务用这种——消息本来就在 agent 库，让健康服务搬一遍既费带宽又容易漏。
+    - 传 messages：调用方把消息传进来（自测、补跑历史、或将来消息源换地方时用）。
+      两种都传时以 messages 为准，user_id/date 只用于结果里的归属标注。
+    """
+
+    user_id: Optional[int] = Field(default=None, description="目标用户ID；查库模式必填")
+    date: Optional[str] = Field(
+        default=None,
+        description="目标日期 YYYY-MM-DD（按服务器本地日）；查库模式必填",
+    )
+    messages: Optional[List[EmotionDiaryMessageDto]] = Field(
+        default=None, description="直接传入的消息列表；给了就跳过查库",
+    )
 

@@ -90,6 +90,30 @@ class TaskDto(BaseModel):
     update_time: Optional[datetime] = Field(default=None, description="最后更新时间")
 
 
+class EmotionDiaryDto(BaseModel):
+    """一天的情绪日记生成结果。
+
+    健康服务拿到后写自己的 emotion_diary 表；agent 这边不落库、不进长期记忆。
+    字段分两组：日历着色用的 mood/intensity 每天都给；日记正文只在
+    should_write=true 时才有内容——强烈情绪才写日记，平静的一天不写。
+    """
+
+    user_id: Optional[int] = Field(default=None, description="目标用户ID")
+    record_date: str = Field(description="归属日期 YYYY-MM-DD")
+    mood: str = Field(description="主导情绪：开心/平静/焦虑/低落/生气/疲惫")
+    intensity: int = Field(description="情绪强度 0-3；0 表示这一天没有明显情绪")
+    score: Optional[int] = Field(default=None, description="心情打分 1-5；模型没给时为 None")
+    tags: List[str] = Field(default_factory=list, description="触发因素标签，自由短词")
+    should_write: bool = Field(description="是否值得写日记；强度不足时为 false")
+    title: Optional[str] = Field(default=None, description="日记标题；should_write=false 时为 None")
+    content: Optional[str] = Field(default=None, description="日记正文；should_write=false 时为 None")
+    source_quote: Optional[str] = Field(
+        default=None, description="触发判断的用户原话（证据）；无依据时为 None",
+    )
+    message_count: int = Field(default=0, description="参与生成的 user 消息条数")
+    degraded: bool = Field(default=False, description="true-模型输出解析失败，已降级为这一天没情绪")
+
+
 class PendingInterruptDto(BaseModel):
     """线程是否停在人工确认上。
 

@@ -1,0 +1,68 @@
+# ============================================================================
+# Nacos 配置模板：dataId = health.yaml，group = LIFE_MIND_CONFIG
+#
+# 用法：把本文件内容粘到 Nacos 控制台配置管理里新建一份（格式 YAML）。
+# 与 schedule.yaml / message.yaml 同款：服务自己的端口/数据源/MQ/密钥都放 Nacos，
+# 不写进 application.yaml，避免口令进 Git。
+#
+# 前置：先在 MySQL 执行 src/main/resources/db/ 下的建库建表脚本
+#       （00_create_database.sql → create_health_record.sql → create_emotion_diary.sql）。
+# ============================================================================
+
+server:
+  port: 8006
+  servlet:
+    # 网关路由用 lb://life-mind-health + Path=/life-mind/health/**，
+    # context-path 必须与网关前缀一致
+    context-path: /life-mind/health
+
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    # 独立库：健康数据是本服务私有数据，不与 account/message/schedule 共库
+    url: jdbc:mysql://127.0.0.1:3306/life_mind_health?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: root
+    # 数据库口令不进 Git：填实际密码后再粘到 Nacos
+    password: REPLACE_WITH_DB_PASSWORD
+    hikari:
+      minimum-idle: 5
+      maximum-pool-size: 20
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+
+  threads:
+    virtual:
+      enabled: true
+
+rocketmq:
+  name-server: 127.0.0.1:9876
+  producer:
+    # 生产者组全局唯一，按服务名取，不能与 schedule / message 重复
+    group: life-mind-health
+    send-message-timeout: 3000
+
+life-mind:
+  health:
+    # ------------------------------------------------------------------
+    # agent 直连本服务 /internal/** 时用的共享密钥（X-Internal-Token）。
+    # 与 agent 侧 Nacos agent.yaml 的 INTERNAL_API_TOKEN 必须是同一个值。
+    # 留空则 fail-closed 一律拒绝，与 agent 侧口径一致。
+    # 注意：agent.yaml 里已配同值的 INTERNAL_API_TOKEN，两处必须保持一致。
+    # ------------------------------------------------------------------
+    internal-token: REPLACE_WITH_SHARED_SECRET
+
+    # 本服务直连 agent 内部接口的基线地址（读会话、生成情绪日记）
+    agent:
+      internal-url: http://127.0.0.1:8004/life-mind/agent/v1/internal
+      # 与 agent.yaml 的 INTERNAL_API_TOKEN 同值
+      internal-token: REPLACE_WITH_SHARED_SECRET
+
+    # 健康提醒投递到 message 服务的 topic / tag（message 服务无需改动）
+    notification:
+      topic: life-mind-notification
+      tag: HEALTH
+
+    # 情绪日记定时生成开关：关掉后接口照常，只是不再自动生成
+    emotion:
+      enabled: true

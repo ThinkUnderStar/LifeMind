@@ -88,6 +88,11 @@ class Settings(BaseSettings):
     # 换机器或上容器时改 Nacos 上的 schedule_service_url 即可，不用改代码。
     SCHEDULE_SERVICE_URL: str = "http://127.0.0.1:8005/life-mind/schedule"
 
+    # 内部接口共享密钥（健康服务定时任务调 agent 用）。
+    # 留空 = 不启用任何内部接口：deps.require_internal_token 会一律拒绝，
+    # 防止有人绕过网关直接打 8004 的 /v1/internal/**。上线必须在 Nacos 配非空值。
+    INTERNAL_API_TOKEN: str = ""
+
     # ==================== Pydantic 配置加载规则 ====================
     model_config = SettingsConfigDict(
         env_file=".env",

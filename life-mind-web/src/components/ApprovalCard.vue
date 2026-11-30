@@ -5,6 +5,9 @@
  *
  * 竖线与右侧面板的时间脊柱共用同一图形语言——「事情在这里发生」。
  * 没有圆角、没有阴影、没有遮罩，只有一条 3px 的线。
+ *
+ * 后端给的是一段纯文本（动作 + 一行 JSON 参数），这里把它拆回结构：
+ * 动作做标题，参数做字段表。拆不出来就原样显示，保证任何工具的确认卡都能用。
  */
 import { computed, ref, watch } from 'vue'
 import { respond, state } from '../core/store'
@@ -15,6 +18,73 @@ const busy = ref(false)
 
 const question = computed(() => state.pending?.question ?? '')
 const canEdit = computed(() => state.pending?.options?.includes('edit') ?? false)
+
+interface Fact {
+  key: string
+  label: string
+  value: string
+  mono?: boolean
+  tag?: boolean
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  item_type: '类型',
+  title: '标题',
+  content: '内容',
+  start_time: '开始时间',
+  end_time: '结束时间',
+  due_time: '截止时间',
+  remind_offsets: '提醒',
+  location: '地点',
+  repeat_rule: '重复',
+  query: '搜索内容',
+  collection_name: '知识库',
+  memory: '记忆内容',
+}
+
+function labelOf(key: string): string {
+  return FIELD_LABELS[key] ?? key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+}
+
+function valueOf(key: string, value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—'
+  if (key === 'item_type') {
+    return value === 'schedule' ? '日程' : value === 'todo' ? '待办' : String(value)
+  }
+  if (key === 'remind_offsets' && Array.isArray(value)) {
+    if (!value.length) return '不提醒'
+    return value
+      .map((offset) => (Number(offset) === 0 ? '到点提醒' : `提前 ${offset} 分钟`))
+      .join('、')
+  }
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (typeof value === 'object') return JSON.stringify(value)
+  // Java 的 "yyyy-MM-dd HH:mm:ss"：秒位对用户没用，去掉后也更好扫读
+  const text = String(value)
+  return text.replace(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}):\d{2}$/, '$1 $2')
+}
+
+const parsed = computed(() => {
+  const raw = question.value
+  const match = raw.match(/^([\s\S]*?)\n参数：(\{[\s\S]*\})\s*$/)
+  if (!match) return { action: '', facts: [] as Fact[], rawArgs: '' }
+
+  const action = match[1].trim().replace(/^是否允许执行「(.+)」？$/, '$1')
+  try {
+    const args = JSON.parse(match[2]) as Record<string, unknown>
+    const facts: Fact[] = Object.entries(args).map(([key, value]) => ({
+      key,
+      label: labelOf(key),
+      value: valueOf(key, value),
+      mono: /^(start_time|end_time|due_time)$/.test(key),
+      tag: key === 'item_type',
+    }))
+    return { action, facts, rawArgs: '' }
+  } catch {
+    // 后端按字数截断时 JSON 会断在半路，拆不出字段就保留原文，别把参数吞掉
+    return { action, facts: [] as Fact[], rawArgs: match[2] }
+  }
+})
 
 // 换了一张新的确认卡就退出编辑态，否则上一张的内容会漏到下一张
 watch(
@@ -48,39 +118,59 @@ async function submitEdit() {
 
 <template>
   <section class="ask" aria-live="assertive">
-    <p class="kicker">需要你确认</p>
-    <p class="question">{{ question }}</p>
-
-    <template v-if="editMode">
-      <textarea
-        v-model="edited"
-        class="field edit"
-        rows="3"
-        placeholder="改成你要它记住的样子"
-      ></textarea>
-      <div class="actions">
-        <button class="btn btn-primary" type="button" :disabled="busy || !edited.trim()" @click="submitEdit">
-          {{ busy ? '提交中…' : '按这个存' }}
-        </button>
-        <button class="btn btn-quiet" type="button" :disabled="busy" @click="editMode = false">
-          返回
-        </button>
+    <div class="card">
+      <div class="head">
+        <span class="dot" aria-hidden="true"></span>
+        <span class="kicker">需要你确认</span>
       </div>
-    </template>
 
-    <template v-else>
-      <div class="actions">
-        <button class="btn btn-primary" type="button" :disabled="busy" @click="decide('approve')">
-          {{ busy ? '执行中…' : '同意' }}
-        </button>
-        <button class="btn btn-quiet" type="button" :disabled="busy" @click="decide('reject')">
-          不同意
-        </button>
-        <button v-if="canEdit" class="btn btn-text" type="button" :disabled="busy" @click="editMode = true">
-          改一下内容
-        </button>
-      </div>
-    </template>
+      <template v-if="parsed.action">
+        <p class="action">{{ parsed.action }}</p>
+        <p class="hint">确认后才继续执行</p>
+        <dl v-if="parsed.facts.length" class="facts">
+          <div v-for="fact in parsed.facts" :key="fact.key" class="fact">
+            <dt>{{ fact.label }}</dt>
+            <dd :class="{ mono: fact.mono }">
+              <span v-if="fact.tag" class="tag">{{ fact.value }}</span>
+              <template v-else>{{ fact.value }}</template>
+            </dd>
+          </div>
+        </dl>
+        <pre v-if="parsed.rawArgs" class="raw">{{ parsed.rawArgs }}</pre>
+      </template>
+      <p v-else class="question">{{ question }}</p>
+
+      <template v-if="editMode">
+        <textarea
+          v-model="edited"
+          class="field edit"
+          rows="3"
+          placeholder="改成你要它记住的样子"
+        ></textarea>
+        <div class="actions">
+          <button class="btn btn-primary" type="button" :disabled="busy || !edited.trim()" @click="submitEdit">
+            {{ busy ? '提交中…' : '按这个存' }}
+          </button>
+          <button class="btn btn-quiet" type="button" :disabled="busy" @click="editMode = false">
+            返回
+          </button>
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="actions">
+          <button class="btn btn-primary" type="button" :disabled="busy" @click="decide('approve')">
+            {{ busy ? '执行中…' : '同意' }}
+          </button>
+          <button class="btn btn-quiet" type="button" :disabled="busy" @click="decide('reject')">
+            不同意
+          </button>
+          <button v-if="canEdit" class="btn btn-text" type="button" :disabled="busy" @click="editMode = true">
+            改一下内容
+          </button>
+        </div>
+      </template>
+    </div>
   </section>
 </template>
 
@@ -92,15 +182,102 @@ async function submitEdit() {
   max-width: 40em;
 }
 
+.card {
+  background: var(--paper-raised);
+  border-radius: var(--r-lg);
+  padding: var(--s4);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--signal);
+}
+
 .kicker {
   font-size: var(--t-xs);
   color: var(--signal);
-  margin-bottom: var(--s2);
+  letter-spacing: 0.04em;
+}
+
+.action {
+  margin: 0;
+  font-size: var(--t-lg);
+  font-weight: 600;
+  line-height: var(--lh-tight);
+  overflow-wrap: anywhere;
+}
+
+.hint {
+  margin: var(--s1) 0 var(--s4);
+  font-size: var(--t-xs);
+  color: var(--muted);
 }
 
 .question {
+  margin: 0 0 var(--s4);
   font-size: var(--t-md);
   line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  margin: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: var(--s3);
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--t-sm);
+  line-height: 1.5;
+}
+
+.fact dt {
+  color: var(--muted);
+}
+
+.fact dd {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.fact dd.mono {
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+}
+
+.tag {
+  display: inline-block;
+  padding: 0 var(--s2);
+  border-radius: var(--r-pill);
+  background: var(--signal-soft);
+  color: var(--signal-deep);
+  font-size: var(--t-xs);
+  line-height: 20px;
+}
+
+.raw {
+  margin: 0 0 var(--s4);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r-md);
+  background: var(--paper-sunken);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

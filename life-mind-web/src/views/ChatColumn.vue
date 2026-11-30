@@ -141,6 +141,54 @@ watch(() => state.messages.length, (len, prev) => {
 const userInitial = computed(() => (state.account || '我').trim().charAt(0).toUpperCase())
 
 /**
+ * 时间分隔条（仿微信）：相邻两条消息隔得久，就在后一条上方插一条居中的时间。
+ * 阈值取 1 小时——同一段连续对话不打扰，隔了一两个小时再提示一次。
+ * 后端 create_time 是不带时区的 ISO、本地新建的是带 Z 的 UTC，浏览器都能正确解析成本地时区。
+ */
+const TIME_GAP_MS = 60 * 60 * 1000
+
+function parseMsgTime(raw: string | null | undefined): number | null {
+  if (!raw) return null
+  const t = new Date(raw).getTime()
+  return Number.isFinite(t) ? t : null
+}
+
+function startOfDay(ts: number): number {
+  const d = new Date(ts)
+  d.setHours(0, 0, 0, 0)
+  return d.getTime()
+}
+
+function formatTimeMark(ts: number): string {
+  const d = new Date(ts)
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const daysAgo = Math.round((startOfDay(Date.now()) - startOfDay(ts)) / 86400000)
+  if (daysAgo <= 0) return hm
+  if (daysAgo === 1) return `昨天 ${hm}`
+  if (daysAgo < 7) return `${['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()]} ${hm}`
+  if (d.getFullYear() === new Date().getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hm}`
+}
+
+/** key → 要显示的时间文案。首条恒显示；之后仅在间隔达阈值或跨天时显示 */
+const timeMarks = computed<Record<string, string>>(() => {
+  const marks: Record<string, string> = {}
+  let prev: number | null = null
+  for (const m of state.messages) {
+    const ts = parseMsgTime(m.createTime)
+    if (ts === null) {
+      // 老数据没有时间字段：不插条，也别让它的存在打乱相邻判断
+      continue
+    }
+    if (prev === null || ts - prev >= TIME_GAP_MS || startOfDay(ts) !== startOfDay(prev)) {
+      marks[m.key] = formatTimeMark(ts)
+    }
+    prev = ts
+  }
+  return marks
+})
+
+/**
  * 首个字出来之前的等待态。纯静态文案会让人以为卡住了，
  * 用跳点 + 轮播的中性提示告诉用户「还在干活」，但不承诺具体在做哪一步。
  */
@@ -444,9 +492,10 @@ function autoGrow(event: Event) {
         </p>
       </div>
 
+      <template v-for="message in state.messages" :key="message.key">
+      <!-- 时间分隔：仿微信，隔久了才出现，夹在两条消息之间居中显示 -->
+      <div v-if="timeMarks[message.key]" class="time-mark">{{ timeMarks[message.key] }}</div>
       <article
-        v-for="message in state.messages"
-        :key="message.key"
         class="turn"
         :data-role="message.role"
       >
@@ -520,6 +569,7 @@ function autoGrow(event: Event) {
           </template>
         </div>
       </article>
+      </template>
 
       <!-- 工具进度：成对出现，跑完就消失。不写「第几步」，因为任务是动态生成的，编号会跳 -->
       <ul v-if="state.liveTools.length" class="tools" aria-live="polite">
@@ -783,6 +833,20 @@ function autoGrow(event: Event) {
   width: 11px;
   height: 11px;
   border-width: 1.5px;
+}
+
+/* 时间分隔：仿微信的浅灰小胶囊，居中、不抢消息。上下留出比普通消息更多的空 */
+.time-mark {
+  /* stream-body 是普通块容器，align-self 不生效——靠 fit-content + 左右 auto 居中 */
+  width: fit-content;
+  margin: var(--s4) auto var(--s2);
+  padding: 2px 9px;
+  border-radius: var(--r-pill);
+  background: var(--paper-sunken);
+  color: var(--muted);
+  font-size: var(--t-xs);
+  line-height: 1.6;
+  letter-spacing: 0.02em;
 }
 
 /* 头像在正文侧边，不在上方——消息谁说的靠位置和头像就够，不必再占一行标签 */
