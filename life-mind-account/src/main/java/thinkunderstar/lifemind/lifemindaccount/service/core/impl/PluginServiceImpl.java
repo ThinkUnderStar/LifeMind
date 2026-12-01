@@ -11,12 +11,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import thinkunderstar.lifemind.lifemindaccount.common.Result;
 import thinkunderstar.lifemind.lifemindaccount.common.ResultCode;
+import thinkunderstar.lifemind.lifemindaccount.dto.response.PluginPromptResponse;
 import thinkunderstar.lifemind.lifemindaccount.dto.response.PluginResponse;
 import thinkunderstar.lifemind.lifemindaccount.entity.Plugin;
+import thinkunderstar.lifemind.lifemindaccount.entity.PluginPrompt;
 import thinkunderstar.lifemind.lifemindaccount.entity.User;
 import thinkunderstar.lifemind.lifemindaccount.entity.UserPlugin;
 import thinkunderstar.lifemind.lifemindaccount.exception.BusinessException;
 import thinkunderstar.lifemind.lifemindaccount.mapper.PluginMapper;
+import thinkunderstar.lifemind.lifemindaccount.mapper.PluginPromptMapper;
 import thinkunderstar.lifemind.lifemindaccount.mapper.UserPluginMapper;
 import thinkunderstar.lifemind.lifemindaccount.security.LifeMindUserDetails;
 import thinkunderstar.lifemind.lifemindaccount.service.core.PluginService;
@@ -66,21 +69,29 @@ public class PluginServiceImpl implements PluginService {
     private static final int USER_PLUGIN_ENABLED = 1;
 
     /**
+     * 插件能力描述状态：1-启用到提示词（0 为停用，不影响插件本身可用）
+     */
+    private static final int PROMPT_STATUS_ON = 1;
+
+    /**
      * 账号状态：1-正常（0 为禁用）
      */
     private static final int USER_STATUS_ENABLED = 1;
 
     private final PluginMapper pluginMapper;
     private final UserPluginMapper userPluginMapper;
+    private final PluginPromptMapper pluginPromptMapper;
     private final UserService userService;
     private final RedisTemplate<Object, Object> redisTemplate;
 
     public PluginServiceImpl(PluginMapper pluginMapper,
                              UserPluginMapper userPluginMapper,
+                             PluginPromptMapper pluginPromptMapper,
                              UserService userService,
                              RedisTemplate<Object, Object> redisTemplate) {
         this.pluginMapper = pluginMapper;
         this.userPluginMapper = userPluginMapper;
+        this.pluginPromptMapper = pluginPromptMapper;
         this.userService = userService;
         this.redisTemplate = redisTemplate;
     }
@@ -258,6 +269,45 @@ public class PluginServiceImpl implements PluginService {
         cachePluginKeys(userId, keys);
 
         return Result.success(keys);
+    }
+
+    @Override
+    public Result<List<PluginPromptResponse>> listPluginPrompts() {
+
+        // ========== 1. 取启用中的能力描述 ==========
+        List<PluginPrompt> prompts = pluginPromptMapper.selectList(
+                new LambdaQueryWrapper<PluginPrompt>()
+                        .eq(PluginPrompt::getStatus, PROMPT_STATUS_ON)
+                        .orderByAsc(PluginPrompt::getSort)
+                        .orderByAsc(PluginPrompt::getId)
+        );
+        if (prompts.isEmpty()) {
+            return Result.success(List.of());
+        }
+
+        // ========== 2. 一次取全部上架插件，按 key 索引 ==========
+        // 不逐条查：说明书是给模型看的，条数等于插件数（个位数），
+        // 但按 key 逐条查会把「一行一次往返」写进上下文装配的关键路径
+        Map<String, Plugin> online = pluginMapper.selectList(
+                        new LambdaQueryWrapper<Plugin>()
+                                .eq(Plugin::getStatus, PLUGIN_STATUS_ONLINE)
+                ).stream()
+                .collect(Collectors.toMap(Plugin::getPluginKey, Function.identity()));
+
+        // ========== 3. 合并：只留「上架 + 有说明书」的 ==========
+        // 下架插件就算留着说明书也不能给模型：用户点不到也启不了，
+        // 模型照着说明书承诺能力就是空头支票
+        List<PluginPromptResponse> result = prompts.stream()
+                .filter(prompt -> online.containsKey(prompt.getPluginKey()))
+                .map(prompt -> new PluginPromptResponse(
+                        prompt.getPluginKey(),
+                        online.get(prompt.getPluginKey()).getName(),
+                        prompt.getSummary(),
+                        prompt.getCapabilities()
+                ))
+                .toList();
+
+        return Result.success(result);
     }
 
     /**

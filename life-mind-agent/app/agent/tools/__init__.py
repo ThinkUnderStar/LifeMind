@@ -7,9 +7,11 @@ Agent 工具包。
 两个子包：
 - agent_tools：agent 自身的内置工具（记忆读写、任务清单、联网搜索），
   不属于任何服务插件，所有用户都可用；内部再按 memory / tasks / web 分开；
-- service_tools：组件服务工具，每个工具都归属某个插件（当前只有日程插件），
-  由 `service_catalog.SERVICE_TOOLS` 登记「插件 key → 工具对象」，
-  只有用户启用该插件时才会绑定给模型；内部按 items / batch / series / memo 分开。
+- service_tools：组件服务工具，**一个插件一个子包，子包名 = 插件 key**
+  （现在是 `schedule/`，将来 `health/`、`bill/` 同构）；
+  各子包自己导出工具集合与只读名单，由子包内的 `PLUGIN_TOOLS` 汇总登记，
+  `service_catalog` 只做别名，不再另写一份清单。
+  只有用户启用该插件时才会把对应工具绑定给模型。
 
 工具对象本身不必都从本包取，但同包内模块之间（以及 service_catalog）请走这里，
 这样新增插件时只需要在下面补一段导出。

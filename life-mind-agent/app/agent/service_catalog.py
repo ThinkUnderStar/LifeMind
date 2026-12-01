@@ -28,7 +28,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from langchain_core.tools import BaseTool
 
 from app.agent.tools import recall_memory, save_user_memory, update_tasks, web_search
-from app.agent.tools.service_tools import READONLY_TOOL_NAMES, SCHEDULE_TOOLS
+from app.agent.tools.service_tools import PLUGIN_TOOLS, READONLY_TOOL_NAMES
 
 # 内置工具：agent 自己的能力，不属于任何插件，所有用户都可用。
 # 它们不会出现在前端「插件服务卡」里，命令与工具名保持无前缀。
@@ -63,12 +63,12 @@ BUILTIN_PROGRESS_LABELS: Dict[str, str] = {
 #
 # 一个插件对应「一组工具」，不是一个接口对应一个插件。
 # 典型的例子是待办：它没有 todo_* 工具，而是 schedule_create_item 的
-# item_type=todo 分支，和日程同表同工具。所以这里只有 schedule 一个 key，
-# account 库的 plugin 表也只应有 schedule 一行——多出来的 key 是个死开关，
-# 用户能点但没有任何能力随之启停。
-SERVICE_TOOLS: Dict[str, Tuple[BaseTool, ...]] = {
-    "schedule": SCHEDULE_TOOLS,
-}
+# item_type=todo 分支，和日程同表同工具。
+#
+# 登记表本身放在 `app.agent.tools.service_tools` 的 PLUGIN_TOOLS 里（一个插件一个子包，
+# 子包里自己声明工具集合），这里只做别名。不再本地另写一份：两份清单必然出现
+# 「包里有工具、这里没登记」的静默失效。
+SERVICE_TOOLS: Dict[str, Tuple[BaseTool, ...]] = PLUGIN_TOOLS
 
 # 工具名 → 所属插件 key。由 SERVICE_TOOLS 派生，不要手写。
 _TOOL_PLUGIN: Dict[str, str] = {

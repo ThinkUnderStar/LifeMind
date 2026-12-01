@@ -16,9 +16,12 @@ import thinkunderstar.lifemind.lifemindaccount.dto.request.ChangePasswordByEmail
 import thinkunderstar.lifemind.lifemindaccount.dto.request.ChangePasswordByOriginalRequest;
 import thinkunderstar.lifemind.lifemindaccount.dto.request.ChangePasswordByPhoneRequest;
 import thinkunderstar.lifemind.lifemindaccount.dto.request.ChangeUsernameRequest;
+import thinkunderstar.lifemind.lifemindaccount.dto.response.PluginPromptResponse;
 import thinkunderstar.lifemind.lifemindaccount.dto.response.UserProfileResponse;
 import thinkunderstar.lifemind.lifemindaccount.service.core.PluginService;
 import thinkunderstar.lifemind.lifemindaccount.service.core.UserInfoService;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/user")
@@ -262,5 +265,22 @@ public class UserInfoController {
     @GetMapping("/internal/plugins")
     public Result<String> internalPlugins(@RequestParam("userId") Long userId) {
         return pluginService.getPluginKeysByUserId(userId);
+    }
+
+    /**
+     * 插件能力描述清单（内部接口）。
+     *
+     * <p>给 agent 组装系统提示词用：agent 拿它跟网关注入的
+     * {@code LifeMind-User-Plugins} 对齐，只把用户真正启用的插件写进提示词。
+     *
+     * <p>不带 userId：返回的是全局清单（上架 + 有说明书的插件），
+     * 与具体用户无关；按用户过滤在 agent 侧做，那边本来就有启停数据。
+     *
+     * <p>同样在 {@code SpringSecurityConfig} 中放行、网关侧 denyAll，
+     * 外部拿不到，只允许内网服务调用。
+     */
+    @GetMapping("/internal/plugin-prompts")
+    public Result<List<PluginPromptResponse>> internalPluginPrompts() {
+        return pluginService.listPluginPrompts();
     }
 }

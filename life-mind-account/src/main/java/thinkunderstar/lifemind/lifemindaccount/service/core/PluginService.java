@@ -1,6 +1,7 @@
 package thinkunderstar.lifemind.lifemindaccount.service.core;
 
 import thinkunderstar.lifemind.lifemindaccount.common.Result;
+import thinkunderstar.lifemind.lifemindaccount.dto.response.PluginPromptResponse;
 import thinkunderstar.lifemind.lifemindaccount.dto.response.PluginResponse;
 
 import java.util.List;
@@ -69,4 +70,19 @@ public interface PluginService {
      * @return 逗号分隔的插件标识；用户没有启用任何插件时为空串
      */
     Result<String> getPluginKeysByUserId(Long userId);
+
+    /**
+     * 内部接口：插件能力描述清单，供 agent 组装系统提示词的「插件板块」。
+     *
+     * <p>不做用户过滤：返回「全部上架、且写了说明书的插件」，由 agent 拿它跟
+     * 用户启用的插件集合对齐。不在这里按用户查，是因为启停数据已经在 agent 的
+     * 请求上下文里（网关注入的 {@code LifeMind-User-Plugins}），再查一次只会
+     * 多一个两边不一致的机会。
+     *
+     * <p>缺说明书的插件不会出现在结果里——对模型而言「没写 = 没这个能力」，
+     * 比写一句模糊的更能防止它乱承诺。
+     *
+     * @return 按 sort 升序的插件能力描述，可能为空列表
+     */
+    Result<List<PluginPromptResponse>> listPluginPrompts();
 }

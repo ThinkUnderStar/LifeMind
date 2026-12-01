@@ -52,6 +52,8 @@ public class SpringSecurityConfig {
                         .requestMatchers("/user/internal/permissions").permitAll()
                         .requestMatchers("/user/internal/token-version").permitAll()
                         .requestMatchers("/user/internal/plugins").permitAll()
+                        //内部接口，agent 组装系统提示词时取插件能力描述
+                        .requestMatchers("/user/internal/plugin-prompts").permitAll()
                         .anyRequest().authenticated()
         );
 

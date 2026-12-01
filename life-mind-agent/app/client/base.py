@@ -169,7 +169,7 @@ async def request_json(
         base_url: str,
         method: str,
         path: str,
-        identity: Identity,
+        identity: Optional[Identity] = None,
         params: Optional[Dict[str, Any]] = None,
         body: Optional[Dict[str, Any]] = None,
 ) -> Any:
@@ -180,7 +180,8 @@ async def request_json(
     :param base_url: 服务根地址，含 context-path，不带结尾斜杠
     :param method: HTTP 方法，大写
     :param path: 以 / 开头的接口路径
-    :param identity: 当前用户身份（ID + 角色 + 范围），整组注入请求头
+    :param identity: 当前用户身份（ID + 角色 + 范围），整组注入请求头；
+                     传 None 表示这次调用与用户无关（如读全局插件清单），不发身份头
     :param params: 查询参数，None 值会被剔除（避免拼出 `?status=None`）
     :param body: 请求体，按 JSON 发送
     :return: 下游 `Result.data`，可能为 None
@@ -196,7 +197,8 @@ async def request_json(
             url=url,
             params=clean_params,
             json=body,
-            headers=build_headers(identity),
+            # 没有身份就不发头：three-header 齐全才 401，发空串等于假装有身份
+            headers=build_headers(identity) if identity is not None else {},
         )
     except httpx.TimeoutException:
         logger.error("%s 调用超时：%s %s", service_name, method, url)

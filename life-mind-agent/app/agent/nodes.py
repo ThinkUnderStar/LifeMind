@@ -72,6 +72,7 @@ from app.util.any_to_str import session_memories_to_str, user_memories_to_str, t
 
 from app.agent.tools import save_user_memory, update_tasks, recall_memory, web_search, USER_MEMORY_NAMESPACE
 from app.agent.service_catalog import find_tool, is_plugin_enabled, is_sensitive_tool, plugin_of_tool
+from app.agent.plugin_board import render_plugin_board
 
 logger = logging.getLogger(__name__)
 
@@ -811,13 +812,18 @@ def _now_text() -> str:
     return f"{now:%Y-%m-%d %H:%M} 周{_WEEKDAY_TEXT[now.weekday()]}"
 
 
-async def context_build(state: State) -> Dict:
+async def context_build(state: State, config: RunnableConfig) -> Dict:
     """汇合两个并行记忆分支，把结果渲染进唯一那条 SystemMessage。
 
-    读 relevant_user_memories / relevant_session_memories 两个字段，填进
-    SYSTEM_PROMPT_TEMPLATE 的 {memories} / {session_recall}，并现算 {now} 一起渲染；
+    读 relevant_user_memories / relevant_session_memories 两个字段，连同
+    「用户启用了哪些插件、各自能办什么」一起填进 SYSTEM_PROMPT_TEMPLATE 的
+    {memories} / {session_recall} / {plugins}，并现算 {now} 一起渲染；
     沿用原 SystemMessage 的 id 覆盖而非追加，保证项目恒一条 system
     （add_messages 按 id 合并，id 变了会多出第二条）。
+
+    插件板块依赖 configurable.enabled_plugins（网关注入的请求头），所以本节点
+    需要 config：纯对话也要让模型知道自己能办什么，不能只有任务路径有工具才有能力感。
+    清单取不到时该段渲染成空，对话照常（见 plugin_board 的降级策略）。
 
     是否纯对话不在这里判断 —— 那是 graph.py 里 route_after_context 条件边的职责，
     按 state.type 分 responder（1）或 planner（2）。本节点不碰 messages 里的其他消息。
@@ -825,12 +831,16 @@ async def context_build(state: State) -> Dict:
     relevant_user_memories = state.relevant_user_memories
     relevant_session_memories = state.relevant_session_memories
 
+    enabled_plugins = (config.get("configurable") or {}).get("enabled_plugins", "")
+    plugins = await render_plugin_board(enabled_plugins)
+
     system_message = state.messages[0]
 
     # ainvoke 是异步的，必须 await；返回 StringPromptValue，要 .to_string() 才是 str
     system_prompt = await SYSTEM_PROMPT_TEMPLATE.ainvoke(
         {
             "now": _now_text(),
+            "plugins": plugins,
             "memories": relevant_user_memories,
             "session_recall": relevant_session_memories,
         }
