@@ -179,14 +179,29 @@ a {
   color: var(--muted-soft);
 }
 
-.field:focus {
+/*
+ * 焦点：描边提亮 + 一圈低透明度光晕。
+ * 原来叠了 `outline: 2px solid var(--signal)`，深色主题下 --signal 是近白色，
+ * 点一下输入框就弹出一圈 2px 纯白方框，比框里的内容还抢眼——尤其是日期框。
+ * 焦点仍然可见，但改由光晕承担，不再画硬边。
+ */
+.field:focus,
+.field:focus-visible {
   outline: none;
   border-color: var(--signal);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 14%, transparent);
 }
 
-.field:focus-visible {
-  outline: 2px solid var(--signal);
-  outline-offset: 1px;
+/*
+ * 日期 / 时刻框（如 DateBox 内部的原生 input）：
+ * 段聚焦时 Chrome 会把它涂成系统高亮色，深色主题下是一整块饱和蓝。
+ * 外部的 `::-webkit-datetime-edit-*-field:focus`、`::selection`、`accent-color`
+ * 都压不住它，唯一可靠的做法是把原生的编辑区整体藏掉自己画——
+ * 具体见 components/DateBox.vue，这里只留数字等宽。
+ */
+.field[type='date'],
+.field[type='time'] {
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- 小工具 ---------- */

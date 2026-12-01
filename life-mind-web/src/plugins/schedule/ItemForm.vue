@@ -8,6 +8,7 @@
  * 所以编辑旧待办要把时间写到 dueTime，日程写到 startTime/endTime，不能统一塞 startTime。
  */
 import { computed, onMounted, ref } from 'vue'
+import DateBox from '../../components/DateBox.vue'
 import { cancelItem, completeItem, createItem, deleteItem, getItem, updateItem } from '../../api/schedule'
 import type { ItemCreatePayload } from '../../api/schedule'
 import type { Item } from '../../core/types'
@@ -236,7 +237,7 @@ const killLabel = computed(() => {
     <template v-else>
       <!-- 类型只在新建时可选：编辑改类型会被后端按原类型解释，写脏数据 -->
       <div v-if="!editing" class="row">
-        <span>类型</span>
+        <span class="lab">类型</span>
         <div class="chips">
           <button class="chip" type="button" :aria-pressed="kind === 'schedule'" @click="pickKind('schedule')">
             日程
@@ -248,77 +249,88 @@ const killLabel = computed(() => {
       </div>
 
       <label class="row">
-        <span>标题</span>
+        <span class="lab">标题</span>
         <input v-model="title" class="field" type="text" maxlength="100" :placeholder="kind === 'schedule' ? '要做什么' : '要做的事'" />
       </label>
 
       <!-- 状态放在标题下面而不是塞进页脚：它是「这条事办没办完」，属于内容本身 -->
       <div v-if="editing && status !== 2" class="row">
-        <span>状态</span>
+        <span class="lab">状态</span>
         <div class="chips">
           <button class="chip" type="button" :aria-pressed="status === 0" @click="status = 0">未完成</button>
           <button class="chip" type="button" :aria-pressed="status === 1" @click="status = 1">已完成</button>
         </div>
       </div>
 
+      <p class="group">时间</p>
+
       <!--
         日程：日期必填，时刻可空（全天），可加结束。
         待办：时间可空；设了就是截止时间，过了会提醒逾期。
+
+        控件统一包在 .fields 里：面板能拖到 315px，那时这一行必须换行，
+        换了行也得从标签右边接上，不能掉回容器左边缘
       -->
-      <div class="row times">
-        <span>{{ kind === 'schedule' ? '日期' : '截止' }}</span>
-        <template v-if="hasTime">
-          <input v-model="date" class="field date" type="date" />
-          <input v-if="clock" v-model="clock" class="field clock" type="time" />
-          <span v-else class="pad muted">{{ kind === 'schedule' ? '全天' : '当天结束前' }}</span>
-          <div class="chips">
-            <button class="chip" type="button" @click="toggleAllDay">
-              {{ clock ? (kind === 'schedule' ? '全天' : '只到当天') : '定时刻' }}
-            </button>
-            <button
-              v-if="kind === 'todo' || !editing"
-              class="chip"
-              type="button"
-              :title="kind === 'schedule' ? '日程必须挂日期，不能清' : '清掉截止，变成「有空再做」'"
-              @click="dropTime"
-            >
-              不定
-            </button>
-          </div>
-        </template>
-        <template v-else>
-          <span class="pad muted">{{ kind === 'schedule' ? '选一天' : '不定时间' }}</span>
-          <div class="chips">
-            <button class="chip" type="button" @click="pickTime">
-              {{ kind === 'schedule' ? '选日期' : '加个截止' }}
-            </button>
-          </div>
-        </template>
+      <div class="row top">
+        <span class="lab">{{ kind === 'schedule' ? '日期' : '截止' }}</span>
+        <div class="fields">
+          <template v-if="hasTime">
+            <DateBox v-model="date" class="datebox date" label="日期" />
+            <DateBox v-if="clock" v-model="clock" class="datebox clock" type="time" label="时刻" />
+            <span v-else class="muted">全天</span>
+            <div class="chips">
+              <button class="chip" type="button" @click="toggleAllDay">
+                {{ clock ? (kind === 'schedule' ? '全天' : '只到当天') : '定时刻' }}
+              </button>
+              <button
+                v-if="kind === 'todo' || !editing"
+                class="chip"
+                type="button"
+                :title="kind === 'schedule' ? '日程必须挂日期，不能清' : '清掉截止，变成「有空再做」'"
+                @click="dropTime"
+              >
+                不定
+              </button>
+            </div>
+          </template>
+          <template v-else>
+            <span class="muted">{{ kind === 'schedule' ? '选一天' : '不定时间' }}</span>
+            <div class="chips">
+              <button class="chip" type="button" @click="pickTime">
+                {{ kind === 'schedule' ? '选日期' : '加个截止' }}
+              </button>
+            </div>
+          </template>
+        </div>
       </div>
 
       <!-- 结束时刻只有日程有意义：待办只有一个截止点，不占时间段 -->
       <div v-if="kind === 'schedule' && hasTime && clock" class="row">
-        <span>结束</span>
-        <input v-if="end" v-model="end" class="field clock" type="time" />
-        <span v-else class="pad muted">不占时间段</span>
-        <div class="chips">
-          <button v-if="end" class="chip" type="button" @click="end = ''">清除</button>
-          <button v-else class="chip" type="button" @click="addEnd">加结束</button>
+        <span class="lab">结束</span>
+        <div class="fields">
+          <DateBox v-if="end" v-model="end" class="datebox clock" type="time" label="结束时刻" />
+          <span v-else class="muted">不占时间段</span>
+          <div class="chips">
+            <button v-if="end" class="chip" type="button" @click="end = ''">清除</button>
+            <button v-else class="chip" type="button" @click="addEnd">加结束</button>
+          </div>
         </div>
       </div>
 
+      <p class="group">详情</p>
+
       <label v-if="kind === 'schedule'" class="row">
-        <span>地点</span>
+        <span class="lab">地点</span>
         <input v-model="location" class="field" type="text" maxlength="100" placeholder="可空" />
       </label>
 
       <label class="row top">
-        <span>备注</span>
+        <span class="lab">备注</span>
         <textarea v-model="note" class="field area" rows="2" maxlength="500" placeholder="可空"></textarea>
       </label>
 
       <div class="row top">
-        <span>提醒</span>
+        <span class="lab">提醒</span>
         <div v-if="canRemind" class="chips">
           <button
             v-for="item in OFFSETS"
@@ -403,63 +415,63 @@ const killLabel = computed(() => {
 .row {
   display: flex;
   align-items: center;
-  gap: var(--s2);
+  gap: 8px;
   min-height: 40px;
-  padding: 6px 0;
+  padding: 3px 0;
   font-size: var(--t-sm);
-}
-
-.row + .row {
-  border-top: 1px solid var(--rule);
 }
 
 .row.top {
   align-items: flex-start;
 }
 
-.row > span:first-child {
-  flex: 0 0 42px;
+/* 标签列定宽 52px。原来是 42px，标签和控件只隔 8px，挤在一起分不开 */
+.lab {
+  flex: 0 0 52px;
   color: var(--muted);
-  padding-top: 6px;
+  line-height: 1.5;
 }
 
-/* 时间行东西最多：日期、时刻、两个胶囊。面板能拖到 320 宽，窄了就让胶囊换行 */
-.times {
+.row.top .lab {
+  padding-top: 7px;
+}
+
+/* 控件组：面板收到 315px 时这一行要换行，换了也得从标签右边接上，
+   不能掉回容器左边缘变成一排没有标签的控件 */
+.fields {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
 }
 
 .field {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
-  padding: 6px 9px;
+  padding: 7px 10px;
   border: 1px solid var(--rule);
   border-radius: var(--r-md);
   font-size: var(--t-sm);
   color: var(--ink);
-  background: var(--paper);
-}
-
-.field:focus {
-  border-color: var(--rule-strong);
+  background: var(--paper-raised);
 }
 
 /*
- * 两个时间框的宽度不是随手给的：
- * 日期框 112px 时 Chrome 自带的日历图标会把「2026/11/29」最后一位压住，
- * 132px 才刚好放得下整串；时刻框只要 5 个字符，96px 足够，省下的宽度留给日期。
+ * 日期框和时间框要能在 315px 面板里并排：
+ * 可用宽度只有 ~223px（315 - 两侧留白 - 52px 标签 - 间距），
+ * 所以两者都允许收缩（basis 110 / 100），日期框到 200px 就够宽了，
+ * 再宽只是空白。跨年时显示「2026年12月1日」，超出就省略号。
  */
-.field.date {
-  flex: 1 1 132px;
-  min-width: 116px;
+.datebox.date {
+  flex: 1 1 110px;
+  max-width: 200px;
 }
 
-.field.clock {
-  flex: 0 1 96px;
-  min-width: 84px;
-}
-
-.field.narrow {
-  flex: 0 1 112px;
+.datebox.clock {
+  flex: 1 1 100px;
+  max-width: 120px;
 }
 
 .area {
@@ -469,6 +481,7 @@ const killLabel = computed(() => {
 }
 
 .muted {
+  font-size: var(--t-xs);
   color: var(--muted);
 }
 
@@ -483,15 +496,24 @@ const killLabel = computed(() => {
   flex: 1;
 }
 
+/* 分组标题：靠上留白分段，不再逐行画横线 */
+.group {
+  padding: var(--s5) 0 2px;
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+
 .chips {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px;
   padding: 2px 0;
+  min-width: 0;
 }
 
 .chip {
-  padding: 4px 9px;
+  padding: 5px 10px;
   border: 1px solid var(--rule);
   border-radius: var(--r-pill);
   font-size: var(--t-xs);
@@ -514,29 +536,40 @@ const killLabel = computed(() => {
 .foot {
   display: flex;
   align-items: center;
-  gap: var(--s3);
-  margin-top: var(--s4);
+  gap: var(--s2);
+  margin-top: var(--s5);
   padding-top: var(--s3);
-  border-top: 1px solid var(--rule);
 }
 
+/* 底部动作改成胶囊按钮：原来是零内边距的纯文字，几个词挨在一起分不开 */
 .act {
-  padding: 5px 0;
+  padding: 7px 16px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-pill);
   font-size: var(--t-sm);
-  color: var(--muted);
+  color: var(--ink-soft);
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 
 .act:hover {
   color: var(--ink);
+  border-color: var(--rule-strong);
 }
 
 .act.primary {
-  color: var(--signal);
+  color: var(--signal-deep);
+  background: var(--signal-soft);
+  border-color: transparent;
   font-weight: 500;
+}
+
+.act.primary:hover {
+  background: color-mix(in srgb, var(--signal) 14%, transparent);
 }
 
 .act.danger {
   color: var(--muted-soft);
+  border-color: transparent;
 }
 
 .act.danger:hover {

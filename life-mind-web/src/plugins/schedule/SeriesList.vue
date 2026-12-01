@@ -7,6 +7,7 @@
  * 不用浏览器 confirm：那个框会遮住整页、样式也不受控，而且用户点了才知道发生了什么。
  */
 import { computed, ref, watch } from 'vue'
+import DateBox from '../../components/DateBox.vue'
 import { createSeries, deleteSeries, getSeries, listSeries, updateSeries } from '../../api/schedule'
 import type { Series } from '../../core/types'
 import { parseDateTime, timeText, toDateString } from '../../core/date'
@@ -254,12 +255,21 @@ watch(() => props.epoch, load, { immediate: true })
       </div>
 
       <label class="row2">
-        <span>标题</span>
+        <span class="lab">标题</span>
         <input v-model="form.title" class="field" type="text" maxlength="100" placeholder="例如 健身" />
       </label>
 
+      <div v-if="form.itemType === 'schedule'" class="row2">
+        <span class="lab">地点</span>
+        <input v-model="form.location" class="field" type="text" maxlength="100" placeholder="可空" />
+      </div>
+
+      <!-- 分三组，靠组标题和留白分开。原来每行都画一条横线、行高 38px，
+           在 315px 宽的面板里读起来像一张挤住的表格 -->
+      <p class="group">重复</p>
+
       <div class="row2">
-        <span>频率</span>
+        <span class="lab">频率</span>
         <div class="chips">
           <button
             v-for="f in FREQS"
@@ -271,15 +281,23 @@ watch(() => props.epoch, load, { immediate: true })
           >
             {{ f.label }}
           </button>
-          <span class="every">每</span>
-          <input v-model.number="form.interval" class="field tiny" type="number" min="1" max="12" />
-          <span class="every">{{ form.freq === 'DAILY' ? '天' : form.freq === 'WEEKLY' ? '周' : '月' }}</span>
         </div>
       </div>
 
+      <!-- 「每 N 周」是一个整体，不再被拆成 每 / 输入框 / 周 三个孤立元素 -->
+      <div class="row2">
+        <span class="lab">间隔</span>
+        <div class="unit">
+          <span>每</span>
+          <input v-model.number="form.interval" class="field num" type="number" min="1" max="12" />
+          <span>{{ form.freq === 'DAILY' ? '天' : form.freq === 'WEEKLY' ? '周' : '个月' }}</span>
+        </div>
+      </div>
+
+      <!-- 七个星期等分成网格，不按内容宽度排：否则每周胶囊因「周一/周二」等宽不齐 -->
       <div v-if="form.freq === 'WEEKLY'" class="row2">
-        <span>星期</span>
-        <div class="chips">
+        <span class="lab">星期</span>
+        <div class="days">
           <button
             v-for="day in WEEKDAYS"
             :key="day"
@@ -293,35 +311,49 @@ watch(() => props.epoch, load, { immediate: true })
         </div>
       </div>
 
-      <div class="row2">
-        <span>{{ editingId === null ? '开始' : '锚点' }}</span>
-        <template v-if="editingId === null">
-          <input v-model="form.date" class="field narrow" type="date" />
-          <input v-model="form.clock" class="field narrow" type="time" />
-        </template>
-        <span v-else class="ro">{{ anchorText }}</span>
+      <p class="group">时间</p>
+
+      <!-- 日期和时间分成两行：面板收到 315px 时两者并排会把时间框挤到下一行，
+           还只挂在空白处，像没标签的孤框 -->
+      <template v-if="editingId === null">
+        <div class="row2">
+          <span class="lab">日期</span>
+          <DateBox v-model="form.date" class="datebox date" label="日期" />
+        </div>
+        <div class="row2">
+          <span class="lab">时间</span>
+          <DateBox v-model="form.clock" class="datebox clock" type="time" label="时刻" />
+        </div>
+      </template>
+      <div v-else class="row2">
+        <span class="lab">锚点</span>
+        <span class="ro">{{ anchorText }}</span>
       </div>
 
       <div v-if="editingId === null && form.itemType === 'schedule'" class="row2">
-        <span>时长</span>
-        <input v-model="form.duration" class="field tiny" type="number" min="0" max="1440" placeholder="分钟" />
-        <span class="every">分钟，可空</span>
+        <span class="lab">时长</span>
+        <div class="unit">
+          <input v-model="form.duration" class="field num" type="number" min="0" max="1440" placeholder="0" />
+          <span>分钟，可空</span>
+        </div>
+      </div>
+
+      <p class="group">结束</p>
+
+      <div class="row2">
+        <span class="lab">次数</span>
+        <div class="unit">
+          <input v-model="form.countLimit" class="field num" type="number" min="1" placeholder="不限" />
+          <span>次后停</span>
+        </div>
       </div>
 
       <div class="row2">
-        <span>结束</span>
-        <input v-model="form.countLimit" class="field tiny" type="number" min="1" placeholder="次数" />
-        <span class="every">次，或到</span>
-        <input v-model="form.until" class="field narrow" type="date" />
-      </div>
-
-      <div v-if="form.itemType === 'schedule'" class="row2">
-        <span>地点</span>
-        <input v-model="form.location" class="field" type="text" maxlength="100" placeholder="可空" />
+        <span class="lab">或到</span>
+        <DateBox v-model="form.until" class="datebox date" placeholder="不再截止" label="截止日期" />
       </div>
 
       <div class="foot">
-        <span class="pad"></span>
         <button class="act" type="button" @click="close">取消</button>
         <button class="act primary" type="submit" :disabled="saving || !canSave">
           {{ saving ? '保存中…' : editingId === null ? '建好' : '保存' }}
@@ -401,16 +433,17 @@ watch(() => props.epoch, load, { immediate: true })
   color: var(--ink);
 }
 
-/* 规则表单：一行一字段，与个人主页的资料行同一套骨架 */
+/* 规则表单：一行一字段。面板最窄能到 315px，所有宽度按这个上限算，
+   单位文字不许被输入框的内边距挤掉 */
 .sheet {
-  padding: var(--s2) 0 var(--s3);
+  padding: var(--s3) 0 var(--s4);
   border-bottom: 1px solid var(--rule);
 }
 
 .seg {
   display: flex;
   gap: var(--s4);
-  padding: 2px 0 var(--s2);
+  padding: 2px 0 var(--s3);
 }
 
 .seg button {
@@ -425,35 +458,52 @@ watch(() => props.epoch, load, { immediate: true })
   border-bottom-color: var(--ink);
 }
 
+/* 组标题：靠一段上留白和一个极小的字把三段分开，不再逐行画横线 */
+.group {
+  padding: var(--s5) 0 2px;
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+
 .row2 {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  min-height: 38px;
+  gap: 8px;
+  min-height: 40px;
+  padding: 3px 0;
   font-size: var(--t-sm);
 }
 
-.row2 + .row2 {
-  border-top: 1px solid var(--rule);
-}
-
-.row2 > span:first-child {
-  flex: 0 0 44px;
+/* 标签列定宽，标签与控件之间固定 8px；原来只有 6px，视觉上是黏在一起的 */
+.lab {
+  flex: 0 0 52px;
   color: var(--muted);
+  line-height: 1.45;
 }
 
 .field {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
+  width: auto;
+  padding: 7px 10px;
 }
 
-.field.narrow {
-  flex: 0 1 118px;
+/* 日期框：最窄 138px 才装得下「2026年12月1日」；再宽截到 240px，
+   否则宽面板里一个日期框铺满整行会显得空 */
+.datebox.date {
+  flex: 1 1 138px;
+  max-width: 200px;
 }
 
-.field.tiny {
-  flex: 0 0 58px;
+.datebox.clock {
+  flex: 0 0 120px;
+}
+
+/* 数字框 76px：装得下「不限」两个字的占位符，也给右侧上下箭头留了位置 */
+.field.num {
+  flex: 0 0 76px;
+  text-align: center;
 }
 
 .ro {
@@ -466,10 +516,11 @@ watch(() => props.epoch, load, { immediate: true })
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .chip {
-  padding: 4px 9px;
+  padding: 5px 10px;
   border: 1px solid var(--rule);
   border-radius: var(--r-pill);
   font-size: var(--t-xs);
@@ -478,37 +529,72 @@ watch(() => props.epoch, load, { immediate: true })
   white-space: nowrap;
 }
 
+.chip:hover {
+  color: var(--ink);
+  border-color: var(--rule-strong);
+}
+
 .chip[aria-pressed='true'] {
   color: var(--signal);
   border-color: var(--signal-line);
   background: var(--signal-soft);
 }
 
-.every {
-  font-size: var(--t-xs);
+/* 「每 N 周」成组：文字和输入框贴在一起，读起来是一个短语而不是三个碎片 */
+.unit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--t-sm);
   color: var(--muted);
+}
+
+/* 星期：七等分。按内容宽度排会让右边空出一截，看着像没排满 */
+.days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.days .chip {
+  padding: 6px 0;
+  text-align: center;
 }
 
 .foot {
   display: flex;
   align-items: center;
-  gap: var(--s3);
-  padding-top: var(--s3);
+  justify-content: flex-end;
+  gap: var(--s2);
+  padding-top: var(--s5);
 }
 
+/* 底部两个动作改成胶囊按钮：原来是零内边距的纯文字，两个词挨着分不开 */
 .act {
-  padding: 4px 0;
+  padding: 7px 16px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-pill);
   font-size: var(--t-sm);
-  color: var(--muted);
+  color: var(--ink-soft);
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 
 .act:hover {
   color: var(--ink);
+  border-color: var(--rule-strong);
 }
 
 .act.primary {
-  color: var(--signal);
+  color: var(--signal-deep);
+  background: var(--signal-soft);
+  border-color: transparent;
   font-weight: 500;
+}
+
+.act.primary:hover {
+  background: color-mix(in srgb, var(--signal) 14%, transparent);
 }
 
 .act:disabled {
