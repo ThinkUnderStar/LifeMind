@@ -22,6 +22,7 @@ const items = computed(() =>
 function typeText(type: string): string {
   const map: Record<string, string> = {
     reminder: '日程提醒',
+    health: '健康提醒',
     system: '系统通知',
     feedback: '反馈回复',
     like: '点赞',

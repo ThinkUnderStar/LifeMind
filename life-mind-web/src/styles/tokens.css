@@ -56,6 +56,13 @@
   --muted: #7b7c77;
   --muted-soft: #a8a9a3;
 
+  /*
+   * 浮层投影。全站只有「到点提醒」这一层会压在正文上，所以只留一档：
+   * 阴影要够重才不像贴纸，但不能重到像弹窗遮罩——下面两层负责落影，
+   * 没有主色光晕，避免发光那套语言。
+   */
+  --shadow-pop: 0 14px 34px -14px rgb(23 24 26 / 22%), 0 2px 6px rgb(23 24 26 / 6%);
+
   /* 字体。中文不引 webfont，用系统字族；等宽只给时间列 */
   --font-text: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -133,6 +140,9 @@
 
   --muted: #8d908a;
   --muted-soft: #666a65;
+
+  /* 深色下纸白阴影完全不显影，改用纯黑、更深更散，靠亮边框区分于背景 */
+  --shadow-pop: 0 18px 40px -16px rgb(0 0 0 / 70%), 0 2px 8px rgb(0 0 0 / 38%);
 }
 
 /* 尊重系统级「减少动态效果」：把过渡压到 1ms 而不是删掉，避免布局跳变 */

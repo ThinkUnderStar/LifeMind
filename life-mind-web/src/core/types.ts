@@ -313,3 +313,45 @@ export interface UiFrame {
   label: string
   params: { date?: string; id?: number }
 }
+
+/* =========================== 健康 =========================== */
+
+/**
+ * 身体状况指标。一行一条，metric 是机器名、metricName 是展示名，
+ * value/unit 分开存，前端拼成「70 kg」这种读法。
+ * source=agent 表示聊天里静默记下的，source=web 是面板手填的。
+ */
+export interface HealthRecord {
+  id: number
+  userId: number
+  /** 指标归属日 yyyy-MM-dd */
+  recordDate: string
+  metric: string
+  metricName: string
+  value: string
+  unit: string | null
+  /** 这条指标是从哪句话里抽出来的 */
+  sourceQuote: string | null
+  note: string | null
+  source: string | null
+  createTime: string | null
+}
+
+/** 情绪日记。由健康服务定时任务调用 agent 内部接口生成，前端只读 */
+export interface EmotionDiary {
+  id: number
+  userId: number
+  recordDate: string
+  mood: string
+  /** 0-3 */
+  intensity: number
+  /** 1-5，模型没给时为 null */
+  score: number | null
+  tags: string[]
+  title: string
+  content: string
+  sourceQuote: string | null
+  messageCount: number
+  degraded: boolean
+  createTime: string | null
+}

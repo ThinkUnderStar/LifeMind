@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "dompurify": "^3.5.0",
+    "gsap": "^3.15.1",
     "marked": "^15.0.12",
     "vue": "^3.4.38"
   },

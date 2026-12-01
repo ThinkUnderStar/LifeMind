@@ -8,11 +8,12 @@
  *
  * 与后端的差别（有意为之）：插件**列表**仍然来自 account 的 `/plugin/list`，
  * 因为那是用户可开关的事实；而这里声明的是「哪些插件前端已经做出来了」。
- * 两者取交集才是可点开的插件：账单、健康在服务端还没有实现，
- * 在界面里就显示成「即将开放」，而不是给一个点了会 404 的入口。
+ * 两者取交集才是可点开的插件：服务端还没实现的（如账单）显示成「即将开放」，
+ * 而不是给一个点了会 404 的入口。
  */
 import type { Component } from 'vue'
 import SchedulePanel from '../plugins/schedule/SchedulePanel.vue'
+import HealthPanel from '../plugins/health/HealthPanel.vue'
 
 export interface PluginManifest {
   /** 必须与后端 plugin_key 完全一致 */
@@ -53,6 +54,21 @@ export const PLUGIN_MANIFESTS: PluginManifest[] = [
       stats: 'stats',
     },
     icon: 'calendar',
+  },
+  {
+    key: 'health',
+    name: '健康',
+    hint: '身体状况与情绪日记',
+    panel: HealthPanel,
+    defaultTab: 'record',
+    views: {
+      // agent 侧健康工具尚未落地，ui 帧暂无；预留两个常见 view 落到对应分段
+      record: 'record',
+      health: 'record',
+      emotion: 'emotion',
+      diary: 'emotion',
+    },
+    icon: 'puzzle',
   },
 ]
 
