@@ -88,6 +88,23 @@ class BacktrackDto(BaseModel):
     )
 
 
+class StopDto(BaseModel):
+    """中断（停止生成）请求体。
+
+    用一个布尔而不是两个接口：中断与撤销是对同一个 Redis 键的两种赋值
+    （1 / 0），拆成 /stop 与 /cancel 会让前端多一个 if、后端多一份归属校验。
+    """
+
+    conversation_id: int = Field(
+        ...,
+        description="会话ID；中断信号键按它拼：lm:agent:stop:{conversation_id}",
+    )
+    interrupted: bool = Field(
+        default=True,
+        description="true-请求中断（写 1），false-撤销中断（写 0）；默认 true",
+    )
+
+
 class AttachDto(BaseModel):
     """断线重连：把断线期间攒下的 SSE 帧补发给前端。
 

@@ -92,6 +92,7 @@ const STATUS_TEXT: Record<AgentTask['status'], string> = {
   pending: '待执行',
   running: '进行中',
   done: '已结束',
+  '已中断': '已中断',
 }
 
 const doneCount = computed(() => props.tasks.filter((t) => t.status === 'done').length)
@@ -206,6 +207,10 @@ const summary = computed(() => {
 
 .tasklist-body li[data-status='done'] .goal {
   color: var(--muted);
+}
+
+.tasklist-body li[data-status='已中断'] .status {
+  color: var(--warn, #d08a2e);
 }
 
 .tasklist-body .goal {

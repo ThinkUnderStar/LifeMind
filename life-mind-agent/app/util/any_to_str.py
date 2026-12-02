@@ -233,6 +233,59 @@ def task_list_to_executor_prompt(tasks: list[TaskItem] | None) -> str:
     return "\n\n".join(blocks)
 
 
+def task_list_to_interrupted_str(tasks: list[TaskItem] | None) -> str:
+    """把被中断时的任务清单拼成一段纯文本，直接作为收尾回复的内容。
+
+    与 task_list_to_str / task_list_to_executor_prompt 的分工：那两个是给模型看的
+    （planner 全量清单、执行层热更新快照，状态原样输出）；这个是唯一给用户看的，
+    口径是「这轮被叫停了，哪些跑完了、哪些没跑」。状态转换不在本函数做——
+    调用方（interrupt_graph_node）传入前已把 pending / running 改成「已中断」并落库，
+    本函数只按 task.status 原样显示，done 的条目保留执行结果。
+
+    中断可能发生在 gate 之前，此时 State.task_list 还是空列表（一条任务都没建），
+    这种情况返回固定的「本次没有任务」，不留空串，否则拼进回复里会是一片空白。
+
+    输出沿用清单顺序连续编号，被跳过的脏数据不占编号；每条一行
+    "序号. [状态] 目标"，done 且 result 有内容时另起一行缩进写执行结果。
+    不追加任何说明性文字（不写「已停止」「以下是」之类），调用方要讲什么自己拼。
+
+    输入契约：元素需有 goal: str；status / result 可缺，status 缺失或非字符串
+    按「已中断」处理。goal 非字符串或空白记 warn 跳过；
+    tasks 为 None / 空列表 / 全都不合规时同样返回「本次没有任务」。
+
+    :param tasks: State.task_list，允许 None 或空列表
+    :return: 可直接作为 AI 回复正文的纯文本
+    """
+    if not tasks:
+        return "（本次没有任务）"
+
+    lines: list[str] = []
+    seq = 0
+    for index, task in enumerate(tasks, start=1):
+        goal = getattr(task, "goal", None)
+        if not isinstance(goal, str) or not goal.strip():
+            logger.warning("任务目标为空或不是字符串，已跳过：第 %s 条 %r", index, type(goal))
+            continue
+
+        status = getattr(task, "status", None)
+        if not isinstance(status, str) or not status.strip():
+            status = "已中断"
+
+        # 状态由调用方在传入前改好并落库，这里只按原样显示，不再二次转换。
+        seq += 1
+        lines.append(f"{seq}. [{status}] {goal.strip()}")
+
+        if status == "done":
+            result = getattr(task, "result", None)
+            if isinstance(result, str) and result.strip():
+                lines.append(f"   执行结果：{result.strip()}")
+
+    if not lines:
+        return "（本次没有任务）"
+
+    return "\n".join(lines)
+
+
 def format_tavily_response(response: Dict[str, Any] | None) -> str:
     """把 Tavily search() 的原始响应拼成可直接注入提示词的纯文本。
 

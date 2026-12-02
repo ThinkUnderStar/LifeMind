@@ -16,7 +16,7 @@ from starlette.responses import StreamingResponse
 from app.agent.graph import get_graph
 from app.api.v1.deps import current_identity, current_plugins, current_user_id
 from app.client.base import Identity
-from app.schemas.web.request import AttachDto, BacktrackDto, ChatDto, ResumeDto
+from app.schemas.web.request import AttachDto, BacktrackDto, ChatDto, ResumeDto, StopDto
 from app.schemas.web.response import MessageListDto, PendingInterruptDto, TaskDto
 from app.schemas.web.result import Result
 from app.services.v1 import history_service
@@ -30,6 +30,7 @@ from app.services.v1.chat_service import (
     resume_chat_service,
 )
 from app.services.v1.session_service import require_owned_conversation
+from app.services.v1.interrupt_service import set_interrupt_service
 
 chat_router = APIRouter(prefix="/chat", tags=["Agent"])
 
@@ -130,6 +131,37 @@ async def resume_chat(
 
     return _sse_response(
         resume_chat_service(graph, identity, resume_dto, enabled_plugins=enabled_plugins))
+
+
+@chat_router.post("/stop")
+async def stop_chat(
+        stop_dto: StopDto = Body(..., description="会话ID + 中断开关"),
+        user_id: int = Depends(current_user_id),
+) -> Result[None]:
+    """
+    请求中断 / 撤销中断当前会话的生成。
+
+    接口本身只写一个 Redis 键：`lm:agent:stop:{conversation_id}` → `1` 或 `0`，
+    带 TTL（默认 600s）。真正的生效点在图的节点入口：planner、llm_node、
+    responder 以及 run_tool 的每个 tool_call 之前，都会读这个信号并跳转到取消分支。
+
+    它与「前端断开 SSE」是两件事：
+    - 断开连接：图继续在后台跑，可用 `/chat/attach` 续上；
+    - 调用本接口：图在下一个检查点停下，属于主动取消。
+
+    Args:
+        stop_dto: conversation_id 与 interrupted（true 写 1，false 写 0）。
+        user_id: 网关注入的用户ID，用于归属校验。
+
+    Returns:
+        Result[None]: 写入成功；撤销时 message 为「已撤销中断」。
+
+    Raises:
+        BusinessException: 身份缺失/非法（401/400）；会话不存在或不属于当前用户（404）；
+                           Redis 不可用或写入失败（503）——必须让前端知道信号没送达。
+    """
+    await require_owned_conversation(user_id, stop_dto.conversation_id)
+    return await set_interrupt_service(stop_dto.conversation_id, stop_dto.interrupted)
 
 
 @chat_router.post("/attach")

@@ -22,7 +22,8 @@ class TaskItem(BaseModel):
     task_bind_id: Optional[str] = None
     # 本任务目标
     goal: str
-    # 任务状态只有三档：pending / running / done；done 只表示本条执行已结束，不代表成功
+    # 任务状态四档：pending-待执行 running-执行中 done-本条已结束（成败见 result）
+    # 已中断-用户点了停止、这条没跑完就被叫停（由 interrupt_graph_node 落库）
     status: str = "pending"
     # 本任务的执行结果，成功或失败都写文本；未执行完为 None
     result: Optional[str] = None
@@ -54,3 +55,7 @@ class State(BaseModel):
     # 本轮对话的任务绑定UUID：save_human 之后由 generate_task_bind_id 生成，
     # save_ai 写进 AI 消息、planner 写进任务行，三者共用一个值把任务绑到具体对话
     task_bind_id: Optional[str] = None
+    # 本轮是否已被用户中断：三个检查点（gate/planner/llm_node）检测到 Redis 停止信号时置 True，
+    # 各条件边据此返回 END 截断正常链，避免 Command 的 goto 与原边并行跑出两条回复。
+    # 只在单轮内有效，不跨会话留存（checkpoint 里随本轮结束收口）。
+    interrupted: bool = False

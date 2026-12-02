@@ -13,6 +13,7 @@ from app.core.settings import settings
 from app.client.base import close_client
 from app.db.milvus.client import init_milvus_client
 from app.db.mysql.session import init_mysql_db
+from app.db.redis.client import close_redis_client
 from app.db.postgresql.session import connect_postgresql_db, close_postgresql_db
 from app.util.server_tool import get_local_ip
 
@@ -205,3 +206,7 @@ async def lifespan(app: FastAPI) -> AsyncContextManager:
 
     # ========================关闭下游服务连接池 =================================
     await close_client()
+
+    # ========================关闭 redis 连接池 =================================
+    # 懒加载对象没有天然的释放点，必须在这里兜底关闭
+    await close_redis_client()

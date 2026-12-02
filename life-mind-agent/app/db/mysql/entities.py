@@ -46,7 +46,7 @@ class AgentTaskEntity(Base):
     task_bind_id = Column(String(36), nullable=True, comment="任务绑定ID：与生成本任务的AI消息(chat_message.task_bind_id)共用一个UUID；conversation_id仍保留作会话归属")
     goal = Column(String(1000), nullable=False, comment="任务目标，由 planner 从用户原话转写")
     status = Column(String(20), nullable=False, default="pending",
-                    comment="任务状态：pending-开始/待执行 running-执行中 done-本条执行已结束（成败见 result，不再区分 failed / retrying）")
+                    comment="任务状态：pending-开始/待执行 running-执行中 done-本条执行已结束（成败见 result，不再区分 failed / retrying） 已中断-用户点停止、这条没跑完就被叫停")
     result = Column(Text, nullable=True, comment="本任务的执行结果（工具产出 / AI 结论，成功或失败都写文本）；未执行完为 NULL。改任务或重跑时清空")
     create_time = Column(DateTime, nullable=True, server_default=func.now(), comment="创建时间")
     update_time = Column(DateTime, nullable=True, server_default=func.now(), onupdate=func.now(), comment="更新时间")

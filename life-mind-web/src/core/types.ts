@@ -67,13 +67,13 @@ export interface MessagePage {
   next_before_id: number | null
 }
 
-/** 任务清单。status 只有 pending/running/done 三值，done 表示「这条结束了」而非「成功」 */
+/** 任务清单。status 四值：pending/running/done/已中断，done 表示「这条结束了」而非「成功」，已中断是用户点停止时未跑完被叫停的那条 */
 export interface AgentTask {
   id: number
   /** 与生成本任务的那条 AI 回复同值；流式帧里可能为空（历史接口回填） */
   task_bind_id?: string | null
   goal: string
-  status: 'pending' | 'running' | 'done'
+  status: 'pending' | 'running' | 'done' | '已中断'
   result: string | null
   create_time?: string | null
   update_time?: string | null

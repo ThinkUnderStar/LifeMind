@@ -694,11 +694,12 @@ function autoGrow(event: Event) {
             v-if="state.streaming"
             class="send-icon stop"
             type="button"
-            title="停止生成"
-            aria-label="停止生成"
+            :disabled="!!state.pending"
+            :title="state.pending ? '请先完成工具确认' : '停止生成'"
+            :aria-label="state.pending ? '请先完成工具确认' : '停止生成'"
             @click="stop"
           >
-            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 6.5h7v7h-7z" /></svg>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6.25" y="6.25" width="7.5" height="7.5" rx="1.5" /></svg>
           </button>
           <button
             v-else
@@ -1441,9 +1442,24 @@ function autoGrow(event: Event) {
   cursor: default;
 }
 
+/* 停止键用描边式，不用整块红底——生成中是安静的等待态，不该像个警报按钮。
+   方块改圆角（rect rx），与整站的圆润口径一致；红色只勾边和图标，克制。 */
 .send-icon.stop {
-  background: var(--alert-soft);
+  background: transparent;
   color: var(--alert);
+  border: 1px solid var(--alert);
+}
+
+.send-icon.stop:hover:not(:disabled) {
+  background: var(--alert-soft);
+  border-color: var(--alert);
+}
+
+/* 工具确认卡挂着时禁用停止：中性底色，不掩饰但也不催 */
+.send-icon.stop:disabled {
+  background: var(--signal-soft);
+  color: var(--muted-soft);
+  border-color: transparent;
 }
 
 /* 发送图标是 UiIcon（fill 风格），停止方块是原生 svg（需显式 fill） */

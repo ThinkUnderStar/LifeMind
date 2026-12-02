@@ -30,6 +30,25 @@ class Settings(BaseSettings):
     MILVUS_DB_NAME: str = ""
     MILVUS_DIMENSION: int = 2560
 
+    # ==================== redis 相关配置 =======================
+    # 只用于存「中断信号」这类可丢的短期状态，不是必需依赖：
+    # 连不上时相关功能静默降级，不影响对话主流程。
+    REDIS_HOST: str = "127.0.0.1"
+    REDIS_PORT: int = 6379
+    REDIS_PASSWORD: str = ""
+    REDIS_DB: int = 0
+    REDIS_MAX_CONNECTIONS: int = 20
+    # 协议版本固定 RESP2：本机 Redis 不支持 HELLO(RESP3)，redis-py 会自动回落
+    # 并打警告；回落发生在建连后，模块类命令的响应解析器不会跟着换，显式指定更稳。
+    REDIS_PROTOCOL: int = 2
+    # 单次命令超时（秒）：节点入口每轮要查好几次，无超时会把节点拖死
+    REDIS_SOCKET_TIMEOUT: float = 1.0
+    # 连接失败后的冷却时间（秒）：窗口内不再重试，避免每个请求都吃一次连接超时
+    REDIS_RETRY_COOLDOWN: float = 10.0
+    # 中断信号 key 前缀：一个会话一个 key，必须带 TTL，否则点过一次停止会永久生效
+    REDIS_STOP_KEY_PREFIX: str = "lm:agent:stop:"
+    REDIS_STOP_TTL: int = 600
+
     # =================== 记忆相关配置 ==========================
     # 会话记忆集合名前缀（不再是完整集合名）：一会话一集合，完整名为
     # {前缀}_{user_id}_{conversation_id}，由 nodes.py 的 _session_collection_name 生成。

@@ -41,3 +41,6 @@ pymilvus==2.6.3
 
 # Tavily 联网搜索
 tavily-python==0.7.26
+
+# redis 缓存（中断信号，可选依赖：连不上自动降级）
+redis>=5.0

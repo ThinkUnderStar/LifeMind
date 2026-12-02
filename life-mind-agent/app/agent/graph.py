@@ -8,7 +8,7 @@ from langgraph.graph.state import CompiledStateGraph
 from app.agent.nodes import (llm_node, relevant_user_memories,
                              save_human_session_memory, save_ai_session_memory, run_tool, gate, violation_reply, recall,
                              context_build, assemble, planner, approval_gate, check_step, finalize, responder,
-                             compress_conversation, generate_task_bind_id)
+                             compress_conversation, generate_task_bind_id, interrupt_graph_node)
 from app.db.postgresql.session import get_saver, get_store
 from app.schemas.graph.state import State
 
@@ -17,18 +17,36 @@ from app.schemas.graph.state import State
 # 返回 list[str] = 这些节点在同一 superstep 并行执行；返回 str = 单节点。
 # 返回的名字必须是 add_node 注册过的，拼错会在运行时才暴露（这里没给 path_map）。
 #=======================================================================================================================
-def route_after_gate(state: State) -> List[str]:
+def _stop_if_interrupted(state: State) -> bool:
+    """各条件边共用：本轮已被中断就返回 True，调用方据此直接 goto END。
+
+    为什么必须有这一步：中断检查点用 Command(goto=interrupt_graph_node) 跳走，
+    但 Command 不会删除节点原有的出边，正常链会并行跑出第二条回复。
+    条件边看到 interrupted 后返回 END，才能把正常链截断，只留中断链落库。
+    """
+    return state.interrupted
+
+def route_after_gate(state: State) -> List[str] | str:
     """按 gate 写的 type 分流：违规单走回复节点，正常两路并行取记忆。
 
     返回 list 是刻意的：relevant_user_memories 与 recall 只读各自的库、写不同 State
     字段，可安全并行；汇合点 context_build 会等两条都完成才执行。
+    中断时返回 END 截断正常链（见 _stop_if_interrupted）。
     """
+    if _stop_if_interrupted(state):
+        return END
     # 0:违规对话 1:纯对话 2:需要执行任务
     chat_type = state.type
     if chat_type == 0:
         return ["violation_reply"]
     else:
         return ["relevant_user_memories","recall"]
+
+def route_after_planner(state: State) -> str:
+    """planner 之后：中断则 END，否则照原边走 assemble。"""
+    if _stop_if_interrupted(state):
+        return END
+    return "assemble"
 
 def route_after_context(state: State) -> str:
     """记忆装配完成后分流：强制纯对话或 type=1 走 responder，其余（2 任务）走 planner。
@@ -54,7 +72,10 @@ def route_after_llm(state: State) -> str:
     有 → approval_gate（确认后进 run_tool 回填 ToolMessage，再回到 llm_node）；
     无 → check_step（本任务收尾）。读 task_messages 而非主 messages，和 llm_node 写入一致。
     不设 route_after_approval：approve / reject 都要进 run_tool 回填 ToolMessage。
+    中断时返回 END 截断正常链（见 _stop_if_interrupted）。
     """
+    if _stop_if_interrupted(state):
+        return END
     last_message = state.task_messages[-1]
     tool_calls = getattr(last_message, "tool_calls", None)
 
@@ -100,6 +121,7 @@ graph.add_node("check_step",check_step)
 graph.add_node("finalize",finalize)
 graph.add_node("responder",responder)
 graph.add_node("compress_conversation",compress_conversation)
+graph.add_node("interrupt_graph_node",interrupt_graph_node)
 #=======================================================================================================================
 
 #创建边
@@ -112,7 +134,7 @@ graph.add_edge("violation_reply","save_ai_session_memory")
 graph.add_edge("relevant_user_memories","context_build")
 graph.add_edge("recall","context_build")
 graph.add_conditional_edges("context_build",route_after_context)
-graph.add_edge("planner","assemble")
+graph.add_conditional_edges("planner",route_after_planner)
 graph.add_edge("assemble","llm_node")
 graph.add_conditional_edges("llm_node",route_after_llm)
 graph.add_edge("approval_gate","run_tool")
@@ -121,6 +143,7 @@ graph.add_conditional_edges("check_step",route_after_step)
 graph.add_edge("finalize","responder")
 graph.add_edge("responder","save_ai_session_memory")
 graph.add_edge("save_ai_session_memory","compress_conversation")
+graph.add_edge("interrupt_graph_node","save_ai_session_memory")
 graph.add_edge("compress_conversation",END)
 #=======================================================================================================================
 

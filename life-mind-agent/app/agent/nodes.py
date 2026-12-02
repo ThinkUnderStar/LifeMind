@@ -42,7 +42,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, Remove
 from langchain_core.messages.utils import count_tokens_approximately, trim_messages
 from langchain_core.runnables import RunnableConfig
 
-from langgraph.types import interrupt
+from langgraph.types import interrupt, Command
 from pymilvus import CollectionSchema, DataType, FieldSchema
 from pymilvus.milvus_client import IndexParams
 from sqlalchemy import Select, select
@@ -52,7 +52,7 @@ from app.agent.prompts import (
     SYSTEM_PROMPT_TEMPLATE,
     TASK_EXECUTION_SYSTEM_PROMPT,
     GATE_SYSTEM_PROMPT,
-    PLANNER_SYSTEM_PROMPT,
+    PLANNER_SYSTEM_PROMPT, INTERRUPT_REPLY,
 )
 from app.component_manager.agent_component import ChatLlmWithToolsManager, GateLlmManager, PlannerLlmManager, \
     ChatLlmManager
@@ -62,13 +62,15 @@ from app.db.mysql import ChatMessageEntity
 from app.db.mysql.entities import AgentTaskEntity, ConversationEntity
 from app.db.mysql.session import session_scope
 from app.db.postgresql.session import get_store
+from app.db.redis.client import get_redis_client
 from app.rag import rag_flow
 from app.rag.document_processor import llm_memory_processor
 from app.rag.embedding import embedding_docs
 from app.rag.vector_store import vector_store
 from app.schemas.graph.state import State, TaskItem
 from app.services.v1.session_service import DEFAULT_SESSION_TITLE, derive_title
-from app.util.any_to_str import session_memories_to_str, user_memories_to_str, task_list_to_str, task_list_to_executor_prompt
+from app.util.any_to_str import session_memories_to_str, user_memories_to_str, task_list_to_str, \
+    task_list_to_executor_prompt, task_list_to_interrupted_str
 
 from app.agent.tools import save_user_memory, update_tasks, recall_memory, web_search, USER_MEMORY_NAMESPACE
 from app.agent.service_catalog import find_tool, is_plugin_enabled, is_sensitive_tool, plugin_of_tool
@@ -110,6 +112,27 @@ _SESSION_MEMORY_FIELDS = [
     FieldSchema(name="role", dtype=DataType.VARCHAR, max_length=16),
     FieldSchema(name="create_time", dtype=DataType.VARCHAR, max_length=32),
 ]
+
+
+async def _check_interrupt_graph(conversation_id: int) -> bool:
+    """
+    检查用户是否调用中断接口，中断图的运行
+
+    :return: 是否中断
+    """
+    client = await get_redis_client()
+    if not client:
+        logger.error("redis服务连接异常")
+        return False
+
+    try:
+        interrupted = await client.get(settings.REDIS_STOP_KEY_PREFIX+str(conversation_id))
+
+    except Exception:
+        logger.error("redis拉取缓存数据异常")
+        return False
+
+    return False if (not interrupted) or interrupted == "0" else True
 
 
 def _session_collection_name(user_id: int, conversation_id: int) -> str:
@@ -464,6 +487,12 @@ async def llm_node(state: State, config: RunnableConfig) -> Dict:
     # 插件集合来自网关注入的请求头，由服务层写进 configurable；
     # 缺失时为空串，此时只绑定内置工具（fail-closed：宁可少一个插件）
     enabled_plugins = (config.get("configurable") or {}).get("enabled_plugins", "")
+    configurable = config.get("configurable", {})
+    conversation_id = configurable.get("conversation_id") or configurable.get("thread_id")
+
+    interrupted = await _check_interrupt_graph(conversation_id)
+    if interrupted:
+        return Command(update={"interrupted": True}, goto="interrupt_graph_node")
 
     # 止损：本条任务已经反复跑了很多步还没收尾，再转下去只会把 recursion_limit 耗在空转上。
     # 这里不再调模型，直接补一条无 tool_calls 的说明，交给 route_after_llm → check_step 正常收口：
@@ -729,7 +758,7 @@ async def run_tool(state: State, config: RunnableConfig) -> Dict:
         "task_list": task_list,
     }
 
-async def gate(state: State) -> Dict:
+async def gate(state: State, config: RunnableConfig) -> Dict:
     """意图分流：把本轮用户原话交给 gate 模型做三分类，只写 type 字段。
 
     判据（0违规 / 1纯对话 / 2任务）在 prompts.GATE_SYSTEM_PROMPT 里，作为 system message 传入；
@@ -742,6 +771,13 @@ async def gate(state: State) -> Dict:
     不兜底就会让整轮对话失败。这里重试 3 次；仍失败降级为「纯对话」(type=1)，
     走正常聊天回复、不判违规也不动工具，保证用户至少能收到一条回复。
     """
+    configurable = config.get("configurable", {})
+    conversation_id = configurable.get("conversation_id") or configurable.get("thread_id")
+
+    interrupted = await _check_interrupt_graph(conversation_id)
+    if interrupted:
+        return Command(update={"interrupted": True}, goto="interrupt_graph_node")
+
     gate_llm = GateLlmManager.get_gate_llm()
     # 判据走 system message：写在 GateOutput 的 Field(description) 里 8B 模型基本不读。
     # langchain_core 1.x 起 ainvoke 只接受 PromptValue / str / list[BaseMessage]，
@@ -922,6 +958,10 @@ async def planner(state: State,config: RunnableConfig) -> Dict:
     conversation_id = configurable.get("conversation_id") or configurable.get("thread_id")
     task_bind_id = state.task_bind_id
     task_list = state.task_list
+
+    interrupted = await _check_interrupt_graph(conversation_id)
+    if interrupted:
+        return Command(update={"interrupted": True}, goto="interrupt_graph_node")
 
     planner_llm = PlannerLlmManager.get_planner_llm()
     # 同 gate：langchain_core 1.x 只接受 list[BaseMessage]，单个消息对象会报错。
@@ -1153,15 +1193,99 @@ async def responder(state: State, config: RunnableConfig) -> Dict:
     chat_llm = ChatLlmManager.get_chat_llm()
     response = None
 
+    configurable = config.get("configurable", {})
+    conversation_id = configurable.get("conversation_id") or configurable.get("thread_id")
+    chunk_count = 0
+
     async for chunk in chat_llm.astream(state.messages):
-        # 这边的AIMessage对象相加等价于content拼接
+        # 先拼再查：这一帧的 text 已经推给前端了，落库必须包含它，前后端才一致。
         response = chunk if response is None else response + chunk
+
+        # 每 10 帧查一次中断标记，别逐字查 Redis（本机虽快但没必要每帧都跑一趟）。
+        # 流式吐字中检测到停止：让模型别再吐，把已生成的部分交给 save_ai 落库。
+        # 图本身不掐断（照常走到 save_ai → compress → END），只是这一条回复提前收尾。
+        # 清掉标记，避免下一轮对话被同一个信号误判成中断。
+        chunk_count += 1
+        if chunk_count % 10 == 0 and conversation_id is not None and await _check_interrupt_graph(conversation_id):
+            client = await get_redis_client()
+            if client:
+                try:
+                    await client.delete(settings.REDIS_STOP_KEY_PREFIX + str(conversation_id))
+                except Exception:
+                    logger.error("responder 中断标记删除失败，会话id=%s", conversation_id)
+            logger.info("responder 流式中断，落库已生成部分：conversation_id=%s", conversation_id)
+            break
 
     if not response:
         response = AIMessage(content="")
 
     return {
         "messages": response,
+    }
+
+
+async def interrupt_graph_node(state: State, config: RunnableConfig) -> Dict:
+    """对话中断逻辑处理边"""
+    configurable = config.get("configurable", {})
+    conversation_id = configurable.get("conversation_id") or configurable.get("thread_id")
+
+    # 未跑完的（pending / running）就地改成「已中断」并落库；done 保留原状态与 result。
+    # 先改好再交给 to_str，状态口径只在这里定一处，to_str 只负责按原样显示。
+    tasks = state.task_list
+    async with session_scope() as db:
+        for task in tasks:
+            if task.status not in ("pending", "running"):
+                continue
+            task.status = "已中断"
+            if task.id is None:
+                logger.error("任务没有数据库id，跳过状态落库：goal=%s", task.goal)
+                continue
+            query = Select(AgentTaskEntity).where(AgentTaskEntity.id == task.id)
+            db_task = (await db.execute(query)).scalar_one_or_none()
+            if not db_task:
+                logger.error("数据库中没有id为%s的任务，跳过状态落库", task.id)
+                continue
+            db_task.status = "已中断"
+        await db.commit()
+
+    task_result = AIMessage(
+        content=task_list_to_interrupted_str(tasks)
+    )
+    client = await get_redis_client()
+
+    # task_list 保留改好的"已中断"状态（已落库，checkpoint 里也保持一致）；
+    # task_bind_id 不能清——紧跟其后的 save_ai 要靠它把回复绑到本轮任务。
+    tail = {
+        "task_list": tasks,
+        "relevant_user_memories": "",
+        "relevant_session_memories": "",
+        "tool_approval": {},
+        "task_messages": [],
+        "has_tasks": True,
+        "running_task_id": None,
+    }
+
+    if not client:
+        logger.error("redis服务连接异常")
+        return {
+            "messages": [
+                task_result,
+                AIMessage(content=INTERRUPT_REPLY),
+            ],
+            **tail,
+        }
+
+    try:
+        await client.delete(settings.REDIS_STOP_KEY_PREFIX + str(conversation_id))
+    except Exception:
+        logger.error("中断标记缓存删除失败，会话id=%s", conversation_id)
+
+    return {
+        "messages": [
+            task_result,
+            AIMessage(content=INTERRUPT_REPLY),
+        ],
+        **tail,
     }
 
 

@@ -930,13 +930,21 @@ async function reconcileReplyOnce(sid: number): Promise<boolean> {
     // await 期间也可能弹出了确认卡，同样不能再用旧回复补
     if (currentRun && currentRun.pending) return false
     const records = page.records.filter((m) => m.role !== 'system')
-    const backendLast = [...records].reverse().find((m) => m.role === 'assistant')
-    if (!backendLast) return false // 后端也还没落库，等下一次定时器
-    // 后端最后一条 assistant 必须排在本轮末尾 user 之后才算「本轮回复」：
-    // chat_message.id 自增，本轮回复的 id 一定大于触发它的那条 user。
-    // 否则就是上一轮的旧回复（本轮还没落库），补进来会凭空多一条重复消息。
-    const lastUser = state.messages[lastUserIdx]
-    if (lastUser.id !== null && backendLast.id <= lastUser.id) return false
+    // 不能简单取「最后一条 assistant」：本轮 user 消息刚发出时本地 id 是 null
+    //（save_human 落库后前端不回填），拿 id 比较挡不住上一轮的旧回复，会把它
+    // 当成中断回复补进来——界面就成了「问我有点困，却显示上一轮的话」（串台）。
+    // 可靠做法：在后端记录里按内容定位本轮那条 user，只认紧随其后的 assistant。
+    const localUser = state.messages[lastUserIdx]
+    let backendUserIdx = -1
+    for (let i = records.length - 1; i >= 0; i--) {
+      if (records[i].role === 'user' && records[i].content === localUser.content) {
+        backendUserIdx = i
+        break
+      }
+    }
+    if (backendUserIdx < 0) return false // 本轮 user 还没落库，等下一次定时器
+    const backendLast = records.slice(backendUserIdx + 1).find((m) => m.role === 'assistant')
+    if (!backendLast) return false // 本轮回复还没落库
 
     tasksByBind = groupTasksByBind(allTasks)
     const reply: UiMessage = {
@@ -969,9 +977,11 @@ async function reconcileReplyOnce(sid: number): Promise<boolean> {
 }
 
 function scheduleLateReplyCheck(sid: number): void {
-  // 纯对话也要过 gate + 记忆检索 + responder，慢的时候二三十秒才落库，兜到 80s。
-  // 每次定时器都重新判断「是否已有落库回复」，补上后其余定时器自然空转。
-  for (const delay of [1500, 4000, 10000, 20000, 35000, 55000, 80000]) {
+  // 后端落库慢：纯对话要过 gate + 记忆检索 + responder，实测截断了也要 22s 才落库。
+  // 前段排密一点，让后端一落库就补上——原来 20s 那档刚好错过落库时刻，
+  // 用户要干等到 35s 那档才看到回复，中间界面空白就像「回复没了」。
+  // 补上后 committed 判断会让后续定时器快速空转，不会重复请求。
+  for (const delay of [1000, 2500, 4500, 7000, 10000, 14000, 18000, 22000, 28000, 35000, 45000, 60000, 80000]) {
     lateReplyTimers.push(window.setTimeout(() => {
       void reconcileReplyOnce(sid)
     }, delay))
@@ -1171,6 +1181,21 @@ function handleEvent(evt: SseEvent, replyKey: string | null, sid: number) {
       // done 之后同一轮可能还有 recoverAfterExpiry 等逻辑按 replyKey 找这条消息，
       // 在这里直接删会让它找不到，正常的「先工具后文本」回复也会被误伤。
       if (reply) reply.streaming = false
+      // 停止按钮绑的是 run.streaming（经 syncActive 到 state.streaming），不是 reply.streaming。
+      // 原来只等 send 的 finally 关它，而 finally 要等 SSE 连接物理关闭才执行；
+      // done 帧到了就说明这一轮真的结束了，这里立即关掉，按钮马上变回发送态，
+      // 不等连接关闭的那一小段延迟（用户看到的是「回复完了按钮还红着」）。
+      run.streaming = false
+      // 同步到 state：对账 reconcileReplyOnce 第一件事就是查 state.streaming，
+      // 不同步的话它会一直以为「还在流式」而跳过，直到 finally 才更新——
+      // 那点延迟足以让 stop() 挂的定时器档位全部错过，中断回复就补不回来。
+      syncActive(run)
+      // done 帧到达时图已跑完、save_ai 已落库（graph 跑完才 yield done）。
+      // 这里挂对账，把「本轮 user 之后那条落库 assistant」补上来：
+      // 停止请求走 gate/planner 检查点那一路径是不推 text 帧的（跟违规回复一样），
+      // 前端一个字都收不到，全靠对账从数据库拉「好，这次先停在这里」。
+      // 正常轮次 text 帧已推完，committed 判断会让它快速空转，不会重复请求。
+      scheduleLateReplyCheck(sid)
       break
 
     case 'error':
@@ -1287,8 +1312,11 @@ export async function send(text: string): Promise<void> {
     if ((error as Error)?.name === 'AbortError' || unloading) {
       aborted = true
       run.aborted = true
-      // 刷新页面不是用户主动停止，别往快照里塞「已停止」；复原时会标「输出已中断」
-      if (!unloading && reply) reply.content += '\n\n（已停止）'
+      // 不写本地占位（「（已停止）」之类）：流式已经吐出来的内容原样留着，
+      // 后端落库的完整回复由对账补回。界面显示的就是后端传来的消息。
+      // 空气泡也留住：停止后后端还要十几秒才落库（实测纯对话 22s），
+      // 这里立刻清掉界面会突然空白，看着就像「回复直接没了」。
+      // 交给对账替换；后端始终没落库的由 scheduleLateReplyCheck 最后一档兜底清掉。
       saveSnapshot(run)
     } else {
       // 空回复就别留一个空气泡在界面上
@@ -1368,26 +1396,48 @@ export async function respond(choice: 'approve' | 'reject', editContent?: string
   }
 }
 
-/** 只停当前显示的这一轮；别的会话的流继续跑 */
-export function stop() {
-  const run = runOf(state.sessionId)
+/**
+ * 请求停止当前这一轮：只往后端写一个中断信号，不掐断前端 SSE。
+ *
+ * 「点了停止」不等于「这一轮结束了」。停止只是通知后端在下一个检查点
+ * （gate / planner / llm_node / responder）停下、把已生成的部分落库；
+ * 后端从信号到真正停下来还要跑一段，期间照会通过 SSE 把内容吐给前端。
+ * 所以这里绝不能 abort 连接——一 abort，后端后面吐的截断内容前端永远收不到，
+ * 才是「点完中断回复直接没了」的根因。真正的结束由后端的 done 帧决定：
+ * done 到了 send/respond 的 finally 自然收尾，stop 什么都不用做。
+ *
+ * 工具确认卡挂着时禁止停止：图停在 approval_gate 等人批，没有节点在读中断标记，
+ * 提前写进去只会残留到下一轮、把新一轮误判成中断。等用户点完确认再停。
+ */
+export async function stop(): Promise<void> {
+  const sid = state.sessionId
+  const run = runOf(sid)
   if (!run) {
     state.streaming = false
     state.liveTools = []
     return
   }
-  run.controller?.abort()
-  run.controller = null
-  run.streaming = false
-  const reply = findReply(run.messages, run.replyKey)
-  if (reply) {
-    reply.streaming = false
-    // 用户在上游还没吐出一个字时就点了停止：这个空气泡留着会和下一轮叠成两个头像
-    if (!reply.content) run.messages = run.messages.filter((m) => m.key !== run.replyKey)
+  if (sid === null) return
+  if (run.pending) {
+    toast('请先完成工具确认，再停止生成', 'info')
+    return
   }
-  run.replyKey = null
-  dropSnapshot(run.sessionId)
-  syncActive(run)
+
+  try {
+    // 只写中断信号。剩下的全交给后端：它在检查点停下、落库截断内容、
+    // 继续把流吐完并发出 done 帧；前端一路收着，done 到了一切自然收尾。
+    // 这里不 abort、不动本地消息、不关 streaming——那会把后半段流丢掉。
+    await chatApi.stopChat(sid)
+  } catch (error) {
+    toast(`停止失败：${messageOf(error)}`, 'error')
+  }
+
+  // 对账定时器在这里挂上，但「中断完成」不是此刻、而是后端的 done 帧。
+  // reconcileReplyOnce 内部有 state.streaming 判断：流还在跑时每次触发都直接
+  // 跳过，直到 done 帧关掉 streaming 后，才真正去拉后端落库的截断内容。
+  // 这样 gate/planner 那几处检查点停下时（那一路不推 text 帧），
+  // 「好，这次先停在这里」也能在图跑完后被补回来。
+  scheduleLateReplyCheck(sid)
 }
 
 /**

@@ -8,7 +8,7 @@
  * - 流已经开始后失败 → 后端在流里发一帧 `{"type":"error"}`，此时不能再 throw，
  *   因为 HTTP 状态码已经是 200 了，只能把 error 帧交给上层渲染。
  */
-import { BASE, ApiError, SERVICE, del, get, notifyUnauthorized, qs, readToken } from './http'
+import { BASE, ApiError, SERVICE, del, get, notifyUnauthorized, post, qs, readToken } from './http'
 import { readSseStream } from '../core/sse'
 import type {
   AgentTask,
@@ -177,6 +177,18 @@ export function listTasks(conversationId: number): Promise<AgentTask[]> {
  */
 export function getPendingInterrupt(conversationId: number): Promise<PendingInterrupt> {
   return get<PendingInterrupt>(`${SERVICE.agent}/v1/chat/pending/${conversationId}`)
+}
+
+/**
+ * 请求中断本轮生成。后端只写一个 Redis 标记，图在下一个检查点读到后停下：
+ * 回复还没开始就走中断节点，已经在流式输出就把已生成的部分落库。
+ * interrupted=false 用来撤销标记（正常收尾时兜底清掉，防止残留污染下一轮）。
+ */
+export function stopChat(conversationId: number, interrupted = true): Promise<void> {
+  return post<void>(`${SERVICE.agent}/v1/chat/stop`, {
+    conversation_id: conversationId,
+    interrupted,
+  })
 }
 
 /**
