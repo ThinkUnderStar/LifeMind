@@ -29,7 +29,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from sqlalchemy import func, select, update
 
-from app.agent.nodes import delete_session_memory_since, drop_session_memory_collection
+from app.agent.nodes import delete_session_memory_since, drop_session_memory_collection, _round_anchor
 from app.agent.service_catalog import (
     BUILTIN_PROGRESS_LABELS,
     plugin_of_tool,
@@ -46,6 +46,7 @@ from app.schemas.web.request import AttachDto, BacktrackDto, ChatDto, ResumeDto
 from app.schemas.web.response import PendingInterruptDto
 from app.schemas.web.result import Result
 from app.services.v1.session_service import require_owned_conversation
+from app.services.v1.interrupt_service import clear_interrupt
 from app.services.v1 import stream_hub
 
 logger = logging.getLogger(__name__)
@@ -175,6 +176,36 @@ async def _load_thread_state(
     return has_history, checkpoint_id
 
 
+async def _load_pending_payload(
+        graph: CompiledStateGraph,
+        conversation_id: int,
+) -> Optional[Dict[str, Any]]:
+    """
+    取这条线程上还挂着的确认载荷，没有则返回 None。
+
+    与 `get_pending_interrupt_service` 同源（都看 snapshot.next + tasks[].interrupts），
+    但这里只要裸载荷，不需要 Result 外壳——调用方是流式生成器，出错时按「没有挂起」降级。
+
+    :param graph: 编译后的图
+    :param conversation_id: 会话ID，即 thread_id
+    :return: interrupt 的 value；无挂起或查询失败返回 None
+    """
+    try:
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(conversation_id)}})
+    except Exception:
+        logger.warning("发送前查询挂起中断失败：conversation_id=%s", conversation_id, exc_info=True)
+        return None
+
+    if snapshot is None or not getattr(snapshot, "next", None):
+        return None
+
+    for task in getattr(snapshot, "tasks", ()) or ():
+        interrupts = getattr(task, "interrupts", None) or ()
+        if interrupts:
+            return getattr(interrupts[0], "value", None)
+    return None
+
+
 async def _stream_graph(
         graph: CompiledStateGraph[State],
         graph_input: Any,
@@ -300,8 +331,11 @@ async def _stream_graph(
                 chunk = event.get("data", {}).get("chunk")
                 if isinstance(chunk, dict) and "__interrupt__" in chunk:
                     interrupts = chunk.get("__interrupt__") or []
-                    value = getattr(interrupts[0], "value", None) if interrupts else None
-                    yield _sse("interrupt", value)
+                    first = interrupts[0] if interrupts else None
+                    value = getattr(first, "value", None) if first is not None else None
+                    # 带上 Interrupt.id：前端回传后 resume 按 id 精确指定这张卡，
+                    # 不走 thread 的 current 指针（回溯分叉后会指向旧链的卡）
+                    yield _sse("interrupt", _with_interrupt_id(value, first))
 
         yield _sse("done")
 
@@ -389,6 +423,22 @@ async def attach_stream_service(attach_dto: AttachDto) -> AsyncGenerator[str, No
         yield frame
 
 
+def _with_interrupt_id(value: Any, interrupt_obj: Any) -> Any:
+    """把 LangGraph Interrupt.id 附加到发给前端的确认载荷上。
+
+    前端回传这个 id 后，resume 用 `Command(resume={id: payload})` 精确指定要恢复的中断，
+    而不是按 thread 的 current 指针捞「当前那张卡」——后者会在回溯分叉后捞到旧链上
+    没签完字的卡（2026-12-03 误删日程的根因）。
+
+    payload 仍是原来的 dict（question/options/anchor），只是多一个字段；approval_gate
+    消费的是 resume 回来的 choice/edit，不受影响。非 dict 载荷原样返回，避免破坏前端。
+    """
+    interrupt_id = getattr(interrupt_obj, "id", None)
+    if not interrupt_id or not isinstance(value, dict):
+        return value
+    return {**value, "interrupt_id": interrupt_id}
+
+
 async def assert_has_pending_interrupt(graph: CompiledStateGraph, conversation_id: int) -> None:
     """
     确认这条线程确实停在某个 interrupt 上，供 resume 前校验。
@@ -414,6 +464,69 @@ async def assert_has_pending_interrupt(graph: CompiledStateGraph, conversation_i
     pending = getattr(snapshot, "next", None) if snapshot is not None else None
     if not pending:
         raise BusinessException(message="当前没有待确认的操作，可能已经处理过了", code=400)
+
+
+async def assert_confirm_fresh(
+        graph: CompiledStateGraph,
+        conversation_id: int,
+        anchor: Optional[str],
+        interrupt_id: Optional[str] = None,
+) -> None:
+    """
+    确认卡是否「当前挂起的那一张、且属于当前这一轮」，供 resume 前拦截过期确认。
+
+    和 `assert_has_pending_interrupt` 的分工：那个只管「有没有挂起」，管不了「挂起的是哪一张、
+    哪一轮」。一张几天前的卡也能通过它，因为线程确实还挂着——这正是 2026-12-03 那次
+    误删日程的来源：卡片是三天前的，点同意照样执行。
+
+    两道校验：
+    1. interrupt_id（精确寻址）：前端回传的 id 必须等于当前 pending 中断的 Interrupt.id。
+       发卡和 pending 查询都会把 id 附在载荷里，前端存浏览器、刷新后原样带回。
+       老请求没带 id → 直接拒绝（不再像 anchor 那样放行）。
+    2. anchor（轮次指纹）：`_round_anchor`（用户消息条数 + 末条摘要），与 approval_gate
+       发卡时算的是同一个函数，挡掉「id 对但轮次已翻篇」的情况。
+
+    两者共用一次 aget_state。查询失败按「放行」处理（fail-open），与原有口径一致：
+    真正的兜底在 approval_gate 里的 `_same_round`，比对不符会强制 reject、工具不执行。
+
+    :param graph: 编译后的图
+    :param conversation_id: 会话ID，即 thread_id
+    :param anchor: 前端回传的轮次指纹，可空
+    :param interrupt_id: 前端回传的确认卡唯一 id，缺失直接拒绝
+    :raises BusinessException: 卡片不是当前挂起的那张，或来自已经翻篇的轮次
+    """
+    if not interrupt_id:
+        # 老卡（12-02 那批）没有 id，也没有 anchor；此前空 anchor 直接放行是误删的口子
+        raise BusinessException(message="确认卡缺少唯一标识，请刷新会话重新发起确认", code=400)
+
+    try:
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(conversation_id)}})
+    except Exception:
+        logger.warning("确认归属校验时查询线程状态失败：conversation_id=%s", conversation_id, exc_info=True)
+        return
+
+    if snapshot is None:
+        return
+
+    # 当前线程真正挂起的中断 id 集合：只认 snapshot.tasks[].interrupts[]，
+    # 不查 checkpoint_writes 的 __interrupt__（那是全历史追加写，含已 resume 过的老卡）
+    current_ids = {
+        getattr(intr, "id", None)
+        for task in (getattr(snapshot, "tasks", ()) or ())
+        for intr in (getattr(task, "interrupts", None) or ())
+        if getattr(intr, "id", None)
+    }
+    if current_ids and interrupt_id not in current_ids:
+        logger.warning("确认卡 id 不匹配：conversation_id=%s 卡片id=%s 当前挂起=%s",
+                       conversation_id, interrupt_id, list(current_ids))
+        raise BusinessException(message="这张确认卡已经失效；请刷新会话重新发起操作", code=400)
+
+    values = getattr(snapshot, "values", None) or {}
+    current = _round_anchor(values.get("messages") or [])
+    if anchor and current != str(anchor):
+        logger.warning("确认卡已过期：conversation_id=%s 卡片轮次=%s 当前轮次=%s",
+                       conversation_id, anchor, current)
+        raise BusinessException(message="这条确认属于之前的对话，已经失效；请刷新会话重新发起", code=400)
 
 
 async def get_pending_interrupt_service(
@@ -447,7 +560,8 @@ async def get_pending_interrupt_service(
     for task in getattr(snapshot, "tasks", ()) or ():
         interrupts = getattr(task, "interrupts", None) or ()
         if interrupts:
-            interrupt_value = getattr(interrupts[0], "value", None)
+            # 与 SSE 发卡帧同源：载荷里带上 id，刷新后从接口重取也能拿到
+            interrupt_value = _with_interrupt_id(getattr(interrupts[0], "value", None), interrupts[0])
             break
 
     return Result.success(data=PendingInterruptDto(has_pending=True, interrupt=interrupt_value))
@@ -473,6 +587,26 @@ async def chat_with_agent_service(
     :param chat_dto: 本轮请求体
     :yield: SSE 帧字符串
     """
+    # 新一轮开始：先清掉上一轮可能残留的停止信号。
+    # 用户在上一轮已经收尾之后才点停止、或者停止信号刚好赶在图跑完那一刻写入时，
+    # 那个 "1" 会在 Redis 里躺满 TTL（600s），下一轮一进 gate 就被判成中断——
+    # 用户看到的是「莫名其妙自己停了」，还以为是 bug。
+    # 位置刻意放在这里而不是图入口节点：save_human 要写 MySQL + Milvus（几百毫秒起步），
+    # 真正开跑前写进来的停止信号不该被这次清理吃掉。
+    await clear_interrupt(chat_dto.conversation_id)
+
+    # 这条线程还停在上一轮的确认上，就不能喂新消息：LangGraph 会沿着那个挂起节点继续跑，
+    # `interrupt()` 带着旧参数原样重放，用户点一次「同意」执行的就是几天前的操作
+    #（2026-12-03 删掉 item 126 就是这么来的）。
+    # 这里不跑图，只把旧卡片原样还给前端并说明原因，用户处理掉那张卡再发。
+    stale_pending = await _load_pending_payload(graph, chat_dto.conversation_id)
+    if stale_pending is not None:
+        logger.info("发送被拦下：线程仍停在上一轮确认上，conversation_id=%s", chat_dto.conversation_id)
+        yield _sse("interrupt", stale_pending)
+        yield _sse("text", "这条会话还停在上一轮的确认上。先处理那张卡片（同意或拒绝），再发新消息。")
+        yield _sse("done")
+        return
+
     # 先按最小配置查一次状态，拿到 checkpoint 后重建 config（_build_config 只认最终值）
     has_history, checkpoint_id = await _load_thread_state(
         graph,
@@ -536,10 +670,22 @@ async def resume_chat_service(
                            enabled_plugins=enabled_plugins,
                            agent_permission=resume_dto.agent_permission)
 
-    graph_input = Command(resume={
+    # payload 仍是 approval_gate 期望的形状（choice/edit/anchor），
+    # 外面套一层 {interrupt_id: ...} 让 LangGraph 只恢复这张卡：
+    # 不带 id 时 resume 按 thread 的 current 指针找挂起点，回溯分叉后会打到旧链那张卡。
+    resume_payload = {
         "choice": resume_dto.choice,
         "edit": resume_dto.edit_content or "",
-    })
+        # 原样带回发卡时的轮次指纹，approval_gate 据此判断这张卡是否已经过期
+        "anchor": resume_dto.anchor or "",
+    }
+    # interrupt_id 已在路由层经 assert_confirm_fresh 校验非空且匹配当前挂起卡；
+    # 这里再兜一层：万一漏过，退回旧的裸 payload 也不会静默恢复错误的卡（approval_gate 的
+    # _same_round 会强制 reject）。LangGraph 的 dict key 必须是 32 位 hex 才会被识别为
+    # 按 id 指定，Interrupt.id 正好是这个格式。
+    graph_input = Command(
+        resume={resume_dto.interrupt_id: resume_payload} if resume_dto.interrupt_id else resume_payload
+    )
 
     session = stream_hub.create(resume_dto.conversation_id)
     _spawn_stream(session, graph, graph_input, config, "中断恢复")
@@ -670,6 +816,11 @@ async def backtrack_chat_service(
             message="这条消息缺少历史快照，无法回溯；请从更早的消息处操作或重新开始会话",
             code=400,
         )
+
+    # 和 send 同理：重新生成也是一轮新的图运行，先清掉上一轮残留的停止信号，
+    # 否则用户上一轮点过停止、这一轮刚点重新生成就会被立刻判中断。
+    # 放在清库之前：下面的软删 + 向量裁剪要几秒，期间的停止信号必须能活下来。
+    await clear_interrupt(backtrack_dto.conversation_id)
 
     # ---------- 1. 清掉这条消息及之后的 MySQL 数据 ----------
     async with session_scope() as db:

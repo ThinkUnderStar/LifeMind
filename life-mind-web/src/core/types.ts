@@ -88,6 +88,19 @@ export interface PendingInterrupt {
 export interface ApprovalPayload {
   question: string
   options: Array<'approve' | 'reject' | 'edit'>
+  /**
+   * 发卡时的轮次指纹（用户消息条数 + 末条摘要）。
+   * 回传时原样带给后端，用来挡掉「几天前没人处理的卡被翻出来重新点同意」——
+   * 没有它，后端只能判断「有没有挂起」，判断不了「挂起的是哪一轮」。
+   */
+  anchor?: string
+  /**
+   * 这张确认卡的唯一 id（LangGraph Interrupt.id，发卡帧与 pending 接口都会带）。
+   * 和 anchor 一起原样回传：后端按 id 精确指定要恢复的中断，避免回溯分叉后
+   * 按 thread 的 current 指针把旧链上没签完的卡捞出来执行。
+   * 存进 sessionStorage 快照（pending 整体序列化），刷新后自动带回。
+   */
+  interrupt_id?: string
 }
 
 /* =========================== 日程插件 =========================== */

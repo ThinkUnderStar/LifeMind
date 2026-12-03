@@ -194,6 +194,17 @@ const timeMarks = computed<Record<string, string>>(() => {
  */
 const THINKING_HINTS = ['正在理解你的问题', '正在梳理相关信息', '正在组织回答']
 const thinkingStep = ref(0)
+/**
+ * 停止按钮的说明：两种禁用原因要分开说。
+ * - 工具确认卡挂着：这时候停会把确认链打断，必须先选同意/拒绝；
+ * - 刚发出去 0.5 秒内：服务端此刻正在清上一轮残留的停止信号，这时点的停止会被吃掉。
+ */
+const stopHint = computed(() => {
+  if (state.stopping) return '正在中断…'
+  if (state.pending) return '请先完成工具确认'
+  if (state.stopLocked) return '正在开始生成，稍等一下'
+  return '停止生成'
+})
 const waitingFirstToken = computed(() =>
   state.messages.some((m) => m.role === 'assistant' && m.streaming && !m.content),
 )
@@ -693,13 +704,17 @@ function autoGrow(event: Event) {
           <button
             v-if="state.streaming"
             class="send-icon stop"
+            :class="{ 'is-stopping': state.stopping }"
             type="button"
-            :disabled="!!state.pending"
-            :title="state.pending ? '请先完成工具确认' : '停止生成'"
-            :aria-label="state.pending ? '请先完成工具确认' : '停止生成'"
+            :disabled="!!state.pending || state.stopLocked || state.stopping"
+            :title="stopHint"
+            :aria-label="stopHint"
             @click="stop"
           >
-            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6.25" y="6.25" width="7.5" height="7.5" rx="1.5" /></svg>
+            <span class="stop-core">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="4.5" width="11" height="11" rx="2.5" /></svg>
+            </span>
+            <span class="stop-ring" aria-hidden="true" />
           </button>
           <button
             v-else
@@ -1443,23 +1458,60 @@ function autoGrow(event: Event) {
 }
 
 /* 停止键用描边式，不用整块红底——生成中是安静的等待态，不该像个警报按钮。
-   方块改圆角（rect rx），与整站的圆润口径一致；红色只勾边和图标，克制。 */
+   方块放大（viewBox 里 11×11），圆角跟随整站；红色只勾边和图标，克制。 */
 .send-icon.stop {
-  background: transparent;
+  position: relative;
+  background: var(--alert-soft);
   color: var(--alert);
-  border: 1px solid var(--alert);
+  border: 1.5px solid var(--alert);
+  transition: transform var(--dur) var(--ease), background var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .send-icon.stop:hover:not(:disabled) {
-  background: var(--alert-soft);
-  border-color: var(--alert);
+  transform: scale(1.06);
+  box-shadow: 0 0 0 3px var(--alert-soft);
 }
 
-/* 工具确认卡挂着时禁用停止：中性底色，不掩饰但也不催 */
-.send-icon.stop:disabled {
+/* 不可点期间（工具确认中、刚发出的 0.5 秒保护期）：中性底色、降透明度，
+   不要复用下面按下态的红圈动画，否则每发一条消息都要闪一下。 */
+.send-icon.stop:disabled:not(.is-stopping) {
   background: var(--signal-soft);
   color: var(--muted-soft);
   border-color: transparent;
+  opacity: 0.65;
+}
+
+/* 点过一次后就地按下：缩小、保持红边，不再接受第二次点击 */
+.send-icon.stop.is-stopping {
+  background: var(--alert-soft);
+  color: var(--alert);
+  border-color: var(--alert);
+  transform: scale(0.88);
+  box-shadow: 0 0 0 2px var(--alert-soft);
+  cursor: default;
+}
+
+/* 中断加载动画：环绕按钮转的开口圈，表示请求已发出、后端正在收尾。
+   放在按钮外侧，不遮住中间的方块；只在本轮按下态出现。 */
+.stop-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--alert);
+  border-right-color: var(--alert);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.send-icon.stop.is-stopping .stop-ring {
+  opacity: 1;
+  animation: stop-ring-spin 0.9s linear infinite;
+}
+
+@keyframes stop-ring-spin {
+  to { transform: rotate(360deg); }
 }
 
 /* 发送图标是 UiIcon（fill 风格），停止方块是原生 svg（需显式 fill） */
@@ -1468,8 +1520,21 @@ function autoGrow(event: Event) {
   height: 18px;
 }
 
+.stop-core {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .send-icon.stop svg {
   fill: currentColor;
+}
+
+/* 系统要求减少动效时，把圈放慢到几乎静止，不做突然消失 */
+@media (prefers-reduced-motion: reduce) {
+  .send-icon.stop.is-stopping .stop-ring {
+    animation-duration: 3s;
+  }
 }
 
 /* 窄屏靠底部三段开工作区，右上角开关不显示，免得点了看不到面板 */

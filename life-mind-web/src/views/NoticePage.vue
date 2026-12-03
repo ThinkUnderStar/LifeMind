@@ -8,8 +8,7 @@
  * 切筛选时重新请求反而会丢掉刚标已读的本地状态；一页数据量小，本地筛更稳。
  */
 import { computed, ref } from 'vue'
-import { backToChat, loadNoticeList, readAllNotices, readNotice, state } from '../core/store'
-import ChevronIcon from '../components/ChevronIcon.vue'
+import { loadNoticeList, readAllNotices, readNotice, state } from '../core/store'
 
 const filter = ref<'all' | 'unread'>('all')
 
@@ -46,9 +45,6 @@ function timeText(raw: string | null): string {
   <section class="notice-page">
     <div class="inner">
       <header class="head">
-        <button class="back" type="button" @click="backToChat">
-          <ChevronIcon dir="left" :size="13" />回到对话
-        </button>
         <div>
           <h1>通知</h1>
           <p class="lede">日程提醒、反馈回复和系统消息都在这里。</p>
@@ -139,25 +135,6 @@ function timeText(raw: string | null): string {
   font-size: var(--t-xs);
   line-height: 1.7;
   color: var(--muted);
-}
-
-.back {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex: 0 0 auto;
-  padding: 7px 14px;
-  border: 1px solid var(--rule);
-  border-radius: var(--r-pill);
-  font-size: var(--t-xs);
-  color: var(--muted);
-  white-space: nowrap;
-  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
-}
-
-.back:hover {
-  color: var(--ink);
-  border-color: var(--rule-strong);
 }
 
 .subhead {

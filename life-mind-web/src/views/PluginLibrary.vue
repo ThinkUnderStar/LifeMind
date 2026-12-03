@@ -44,10 +44,6 @@ function enter(key: string) {
 
 <template>
   <section class="library">
-    <button class="back" type="button" @click="backToChat">
-      <ChevronIcon dir="left" :size="13" />返回对话
-    </button>
-
     <header class="hero">
       <h1>插件服务库</h1>
     </header>
@@ -127,22 +123,8 @@ function enter(key: string) {
   background: var(--paper);
 }
 
-.back {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 0;
-  font-size: var(--t-xs);
-  color: var(--muted);
-  transition: color var(--dur) var(--ease);
-}
-
-.back:hover {
-  color: var(--ink);
-}
-
 .hero {
-  margin-top: 40px;
+  margin-top: 8px;
 }
 
 .hero h1 {

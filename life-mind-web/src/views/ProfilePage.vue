@@ -9,8 +9,7 @@
  * 是另一条链路，这里只展示当前绑定状态，不做半截的入口。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { backToChat, logout, openFeedback, setAccount, toast } from '../core/store'
-import ChevronIcon from '../components/ChevronIcon.vue'
+import { logout, openFeedback, setAccount, toast } from '../core/store'
 import * as userApi from '../api/user'
 import * as authApi from '../api/auth'
 import type { UserProfile } from '../api/user'
@@ -328,10 +327,6 @@ async function pickAvatar(event: Event) {
 
 <template>
   <section class="profile">
-    <button class="back" type="button" @click="backToChat">
-      <ChevronIcon dir="left" :size="13" />返回对话
-    </button>
-
     <div class="page">
       <!-- 报头：像一本档案的眉题，和下面的目录式资料行同一套语言 -->
       <div class="masthead">
@@ -617,26 +612,12 @@ async function pickAvatar(event: Event) {
 }
 
 /* AppShell 的 .view 是 flex 容器，返回按钮要显式靠左，不被横向拉满 */
-.back {
-  display: inline-flex;
-  align-self: flex-start;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 0;
-  font-size: var(--t-xs);
-  color: var(--muted);
-  transition: color var(--dur) var(--ease);
-}
-
-.back:hover {
-  color: var(--ink);
-}
-
 /* 整页内容收进中间一栏 */
 .page {
   width: 100%;
   max-width: 880px;
   margin: 0 auto;
+  padding-top: 8px;
 }
 
 /* 报头：报头线 + 等宽眉题，定下「档案 / 出版物」的调子 */

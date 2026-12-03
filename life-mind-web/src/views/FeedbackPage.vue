@@ -11,8 +11,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { myFeedback, submitFeedback } from '../api/feedback'
 import type { FeedbackRecord, FeedbackType } from '../core/types'
-import { backToChat, toast } from '../core/store'
-import ChevronIcon from '../components/ChevronIcon.vue'
+import { toast } from '../core/store'
 
 const TYPES: Array<{ value: FeedbackType; label: string }> = [
   { value: 1, label: '功能建议' },
@@ -129,10 +128,6 @@ onBeforeUnmount(dropShot)
 
 <template>
   <section class="feedback">
-    <button class="back" type="button" @click="backToChat">
-      <ChevronIcon dir="left" :size="13" />返回对话
-    </button>
-
     <div class="page">
     <header class="hero">
       <h1>意见反馈</h1>
@@ -271,23 +266,8 @@ onBeforeUnmount(dropShot)
   margin: 0 auto;
 }
 
-.back {
-  display: inline-flex;
-  align-self: flex-start;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 0;
-  font-size: var(--t-xs);
-  color: var(--muted);
-  transition: color var(--dur) var(--ease);
-}
-
-.back:hover {
-  color: var(--ink);
-}
-
 .hero {
-  margin-top: 40px;
+  margin-top: 8px;
 }
 
 .hero h1 {

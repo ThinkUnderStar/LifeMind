@@ -84,6 +84,17 @@ def route_after_llm(state: State) -> str:
     else:
         return "check_step"
 
+def route_after_responder(state: State) -> str:
+    """responder 之后：中断则 END，否则照原边去 save_ai 落库。
+
+    和 llm_node 同理：responder 里用 Command 跳到中断节点时，节点原有的
+    responder → save_ai 静态边不会被删，必须靠条件边返回 END 截断，
+    否则中断链与正常链会并行各落一条回复。
+    """
+    if _stop_if_interrupted(state):
+        return END
+    return "save_ai_session_memory"
+
 def route_after_step(state: State) -> str:
     """按 check_step 写的 has_tasks 决定是否继续：True 回 assemble 取下一条，False 去 finalize。
 
@@ -141,7 +152,7 @@ graph.add_edge("approval_gate","run_tool")
 graph.add_edge("run_tool","llm_node")
 graph.add_conditional_edges("check_step",route_after_step)
 graph.add_edge("finalize","responder")
-graph.add_edge("responder","save_ai_session_memory")
+graph.add_conditional_edges("responder",route_after_responder)
 graph.add_edge("save_ai_session_memory","compress_conversation")
 graph.add_edge("interrupt_graph_node","save_ai_session_memory")
 graph.add_edge("compress_conversation",END)

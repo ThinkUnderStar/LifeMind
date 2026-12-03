@@ -62,6 +62,18 @@ class ResumeDto(BaseModel):
         default="normal",
         description="本会话的信任程度，需与本轮首次请求保持一致；只接受 normal/full",
     )
+    anchor: Optional[str] = Field(
+        default=None,
+        description="确认卡发出时携带的轮次指纹，原样回传；不匹配说明卡片已过期，服务端会拒绝",
+    )
+    interrupt_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "确认卡的唯一 id（LangGraph Interrupt.id，发卡时随卡片发给前端）。"
+            "回传后服务端按 id 精确指定要恢复的中断，避免按 thread 的 current 指针"
+            "捞到旧分支上没签完的卡。老请求没带 id 时按过期拒绝。"
+        ),
+    )
 
 
 class BacktrackDto(BaseModel):

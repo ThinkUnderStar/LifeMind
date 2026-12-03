@@ -21,6 +21,7 @@ from app.schemas.web.response import MessageListDto, PendingInterruptDto, TaskDt
 from app.schemas.web.result import Result
 from app.services.v1 import history_service
 from app.services.v1.chat_service import (
+    assert_confirm_fresh,
     assert_has_pending_interrupt,
     attach_stream_service,
     backtrack_chat_service,
@@ -128,6 +129,12 @@ async def resume_chat(
 
     # 没有挂起的中断时直接 400：重复提交同一个确认是这个接口最常见的误用
     await assert_has_pending_interrupt(graph, resume_dto.conversation_id)
+
+    # 有挂起还不够，还得是「当前这一张、这一轮」的挂起：三天前的卡也满足上一条校验，
+    # 点同意就会把三天前的删除/修改真的执行掉。按 interrupt_id 精确核对挂起卡，
+    # 老卡没 id 直接拒绝；anchor 再做一轮次兜底。
+    await assert_confirm_fresh(graph, resume_dto.conversation_id, resume_dto.anchor,
+                               resume_dto.interrupt_id)
 
     return _sse_response(
         resume_chat_service(graph, identity, resume_dto, enabled_plugins=enabled_plugins))

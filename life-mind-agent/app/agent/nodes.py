@@ -32,10 +32,11 @@ Agent 图节点集合（add_node 注册 17 个：编号 N1–N16，外加 gate �
 """
 import asyncio
 import datetime
+import hashlib
 import json
 import logging
 import uuid
-from typing import List, Dict
+from typing import Any, List, Dict
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
@@ -540,14 +541,21 @@ async def generate_task_bind_id(state: State) -> dict:
     两者相等即表示「这条任务由这条 AI 回复那一轮产生」，从而实现任务绑到对话而非会话。
     每轮生成一次（uuid4），一轮内所有任务共用一个值；不同轮次互不串。
 
+    顺带复位 `interrupted`：中断标记是「本轮」的瞬时状态，但它是 State 里的普通字段，
+    会随 checkpoint 一直留着。只在中断时置 True、从不清零，上一轮中断过之后，
+    这个会话后面每一轮都会在 route_after_gate 收到 True 而直接 END ——
+    不进 context_build、不进 responder、一个字的文本都不产生，也不落库，
+    表现就是「发消息没回复、刷新后回复也没了」。复位点只能放在这里：
+    它在任何分支判断之前，而中断发生在本轮其间（Command 会把 True 写回来）不受影响。
+
     零副作用：只生成一个 UUID 字符串写进 State，不读库、不调模型、不改 messages。
 
     :param state: 当前图状态，只读不需要；签名符合节点约定
-    :return: {"task_bind_id": "<uuid4 字符串>"}
+    :return: {"task_bind_id": "<uuid4 字符串>", "interrupted": False}
     """
     task_bind_id = str(uuid.uuid4())
     logger.info("本轮任务绑定 UUID 生成：%s", task_bind_id)
-    return {"task_bind_id": task_bind_id}
+    return {"task_bind_id": task_bind_id, "interrupted": False}
 
 
 async def save_human_session_memory(state: State, config: RunnableConfig) -> dict:
@@ -758,11 +766,76 @@ async def run_tool(state: State, config: RunnableConfig) -> Dict:
         "task_list": task_list,
     }
 
+# gate 只喂最近几轮：判据真正依赖的只有「上一轮省略的是什么」和「此前说过别调工具」。
+# 关掉思考后的小模型对上下文长度很敏感——实测把整段历史喂进去时，「你能为我做什么」
+# 「现在几点了」会被判成 2（任务），砍到最近 4 条后 10/10 全对、平均 0.57s。
+# 历史里还混着终态节点直接写的固定话术（无任务 / 中断 / 违规），它们读起来像对话内容，
+# 却会让 gate 把上下文当成「正在办事」或「已经聊崩」，一并过滤掉。
+GATE_MAX_MESSAGES = 4
+GATE_MAX_TOKENS = 1400  # 兜底：单条消息特别长时再按 token 从后往前收一次
+
+# 节点直接写进主 messages 的固定话术：不是用户说的话，也不该参与意图判断。
+# 前两项来自 prompts，第三项是 util.any_to_str 里「一条任务都没有」时的兜底文案。
+_GATE_NOISE = frozenset({
+    "（本次没有任务）",
+    INTERRUPT_REPLY.strip(),
+    VIOLATION_REPLY.strip(),
+})
+
+
+def _gate_is_noise(message: BaseMessage) -> bool:
+    """空回复或节点固定话术：不属于真实对话内容。"""
+    text = str(getattr(message, "content", "") or "").strip()
+    return not text or text in _GATE_NOISE
+
+
+def _gate_history(messages: List[BaseMessage]) -> List[BaseMessage]:
+    """取给 gate 用的历史子集，绝不修改 state.messages。
+
+    只保留首条 SystemMessage（人设 / 插件板块 / 用户记忆，判据要靠它知道有哪些能力）
+    加上最近 GATE_MAX_MESSAGES 条真实对话，固定话术与空回复先滤掉。
+    单条消息特别长超出预算时，再用 trim_messages 从后往前收一次；无论如何本轮最后一条一定在。
+
+    :param messages: State 里的主对话历史
+    :return: 给 gate 的浅拷贝子集（消息对象本身不复制、不修改）
+    """
+    if not messages:
+        return []
+
+    head = messages[:1] if isinstance(messages[0], SystemMessage) else []
+    body = [m for m in messages[len(head):] if not _gate_is_noise(m)]
+    # 全被滤光（例如历史里只剩一条中断话术）：退回原始末条，别给 gate 送空历史
+    kept = [*head, *body[-GATE_MAX_MESSAGES:]] if body else [*head, messages[-1]]
+
+    overhead = count_tokens_approximately([SystemMessage(content=GATE_SYSTEM_PROMPT)])
+    if count_tokens_approximately(kept) + overhead <= GATE_MAX_TOKENS:
+        return kept
+
+    try:
+        trimmed = trim_messages(
+            kept,
+            max_tokens=max(GATE_MAX_TOKENS - overhead, 200),
+            strategy="last",
+            token_counter=count_tokens_approximately,
+            include_system=True,
+            start_on="human",
+            allow_partial=False,
+        )
+        if trimmed and trimmed[-1] is kept[-1]:
+            return trimmed
+    except (ValueError, TypeError) as exc:
+        logger.warning("gate 历史裁剪失败，退回最近两条：%s", exc)
+
+    return kept[-2:]
+
+
 async def gate(state: State, config: RunnableConfig) -> Dict:
     """意图分流：把本轮用户原话交给 gate 模型做三分类，只写 type 字段。
 
     判据（0违规 / 1纯对话 / 2任务）在 prompts.GATE_SYSTEM_PROMPT 里，作为 system message 传入；
     GateOutput 的字段描述只声明取值含义（判据塞进 schema 时 8B 模型不读，实测搜索类会全判成纯对话）。
+    历史经 _gate_history 只取最近几轮（并滤掉节点写的固定话术）后才传进来：
+    只影响本节点的输入，state.messages 仍是全量，下游 context_build / responder 不受影响。
     本节点用 with_structured_output 拿实例、取 out.type，不做任何分流判断 ——
     分流是 graph.py 里 route_after_gate 条件边的事。零副作用，不写库、不改 messages。
 
@@ -782,7 +855,7 @@ async def gate(state: State, config: RunnableConfig) -> Dict:
     # 判据走 system message：写在 GateOutput 的 Field(description) 里 8B 模型基本不读。
     # langchain_core 1.x 起 ainvoke 只接受 PromptValue / str / list[BaseMessage]，
     # 单个 BaseMessage 会抛 ValueError（Invalid input type），所以统一包成 list。
-    gate_messages = [SystemMessage(content=GATE_SYSTEM_PROMPT), *state.messages]
+    gate_messages = [SystemMessage(content=GATE_SYSTEM_PROMPT), *_gate_history(state.messages)]
     for attempt in range(1, 4):
         try:
             output = await gate_llm.ainvoke(gate_messages)
@@ -1016,6 +1089,46 @@ async def planner(state: State,config: RunnableConfig) -> Dict:
     }
 
 
+def _round_anchor(messages: List[BaseMessage]) -> str:
+    """
+    给「这一轮对话」算一个指纹，用来判断一张确认卡是不是本轮发出的。
+
+    为什么需要：确认卡是 `interrupt()` 挂起的，恢复时节点会从 checkpoint 原样继续。
+    如果这条线程上还挂着几天前没人处理的确认，用户再发一句新消息，图会沿着那个旧
+    挂起节点往下跑，旧的 `interrupt()` 重放一遍，卡片带着几天前的参数又弹出来——
+    用户点「同意」，删的就是几天前那个对象。2026-12-03 真实发生过（删了 item 126）。
+
+    取「用户消息条数 + 最后一条用户消息的摘要」而不是 messages 全长：
+    - 图运行期间 AI 消息、任务流水都在涨，用全长会把合法的确认判成过期；
+    - 用户消息只在用户真的说话时变，回溯/新消息都会让它变，旧卡自然失配。
+
+    :param messages: 当前 State 的消息列表
+    :return: 形如 "3:1a2b3c4d" 的指纹；没有用户消息时返回 "0"
+    """
+    humans = [m for m in messages or [] if isinstance(m, HumanMessage)]
+    if not humans:
+        return "0"
+    last = humans[-1]
+    content = last.content if isinstance(last.content, str) else str(last.content)
+    digest = hashlib.sha1(content.encode("utf-8")).hexdigest()[:8]
+    return f"{len(humans)}:{digest}"
+
+
+def _same_round(resp: Any, anchor: str) -> bool:
+    """
+    判断恢复值是不是本轮卡片回填的。
+
+    没带 anchor（旧前端、旧卡片、full 权限直接放行的路径）一律视为有效，
+    保持兼容；带了就严格比对，失配的说明卡片来自已经翻篇的那一轮。
+    """
+    if not isinstance(resp, dict):
+        return True
+    got = resp.get("anchor")
+    if not got:
+        return True
+    return str(got) == anchor
+
+
 def _describe_tool_call(tool_name: str, tool_args: Dict) -> str:
     """
     为敏感的服务工具调用生成确认文案。
@@ -1058,6 +1171,9 @@ async def approval_gate(state: State, config: RunnableConfig) -> Dict:
     agent_permission = configurable.get("agent_permission", "normal")
     tool_approval = {}
 
+    # 本轮指纹随卡片一起发出去，恢复时原样带回来比对，见 `_round_anchor`。
+    anchor = _round_anchor(state.messages)
+
     if not last_ai_message:
         logger.info("工具运行节点获取到的最后一条消息对象不为AI发的消息")
         return {}
@@ -1082,8 +1198,14 @@ async def approval_gate(state: State, config: RunnableConfig) -> Dict:
         if tool_name == "save_user_memory":
             user_choice = interrupt({
                 "question": f"是否同意将:\n {tool_args["content"]} \n添加进用户级记忆？",
-                "options": ["approve", "reject", "edit"]
+                "options": ["approve", "reject", "edit"],
+                "anchor": anchor,
             })
+
+            if not _same_round(user_choice, anchor):
+                logger.warning("确认卡已过期（轮次不符），按拒绝处理：tool=%s", tool_name)
+                tool_approval[str(tool_id)] = "reject"
+                continue
 
             if user_choice["choice"] in ["approve", "reject"]:
                 tool_approval[str(tool_id)] = user_choice["choice"]
@@ -1100,7 +1222,14 @@ async def approval_gate(state: State, config: RunnableConfig) -> Dict:
         user_choice = interrupt({
             "question": _describe_tool_call(tool_name, tool_args),
             "options": ["approve", "reject"],
+            "anchor": anchor,
         })
+
+        if not _same_round(user_choice, anchor):
+            logger.warning("确认卡已过期（轮次不符），按拒绝处理：tool=%s args=%s",
+                           tool_name, json.dumps(tool_args, ensure_ascii=False)[:200])
+            tool_approval[str(tool_id)] = "reject"
+            continue
 
         choice = user_choice.get("choice") if isinstance(user_choice, dict) else None
         if choice in ("approve", "reject"):
@@ -1190,11 +1319,18 @@ async def finalize(state: State) -> Dict:
 
 async def responder(state: State, config: RunnableConfig) -> Dict:
     """ai对话节点"""
-    chat_llm = ChatLlmManager.get_chat_llm()
-    response = None
-
     configurable = config.get("configurable", {})
     conversation_id = configurable.get("conversation_id") or configurable.get("thread_id")
+
+    # 纯对话路径（context_build → responder）不经过 planner / llm_node，
+    # 这里是它唯一的入口检查点：用户在等首字时点了停止，直接跳中断节点，
+    # 不要再发一次 LLM 请求。任务路径（finalize → responder）同样受益。
+    interrupted = await _check_interrupt_graph(conversation_id)
+    if interrupted:
+        return Command(update={"interrupted": True}, goto="interrupt_graph_node")
+
+    chat_llm = ChatLlmManager.get_chat_llm()
+    response = None
     chunk_count = 0
 
     async for chunk in chat_llm.astream(state.messages):

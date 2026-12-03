@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     GATE_MODEL_NAME: str = ""
     # 任务计划模型
     PLANNER_MODEL_NAME: str = ""
+    # provider=ollama 走本地；provider=openai 走官网（复用 CHAT_MODEL_BASE_URL/API_KEY）
+    PLANNER_MODEL_PROVIDER: str = "ollama"
 
     # =================== RAG 相关配置 =====================
     # 文本切分相关配置

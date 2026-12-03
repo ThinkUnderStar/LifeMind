@@ -116,6 +116,10 @@ export interface ResumePayload {
   editContent?: string
   webSearch?: boolean
   agentPermission?: 'normal' | 'full'
+  /** 卡片携带的轮次指纹，原样回传；后端据此拒绝过期确认 */
+  anchor?: string
+  /** 确认卡唯一 id，原样回传；后端按它精确指定中断，防止走错分支 */
+  interrupt_id?: string
 }
 
 export function resumeChat(payload: ResumePayload, options: StreamOptions): Promise<void> {
@@ -127,6 +131,8 @@ export function resumeChat(payload: ResumePayload, options: StreamOptions): Prom
       edit_content: payload.editContent,
       enable_web_search: payload.webSearch ? 1 : 0,
       agent_permission: payload.agentPermission ?? 'normal',
+      anchor: payload.anchor,
+      interrupt_id: payload.interrupt_id,
     },
     options,
   )

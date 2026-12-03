@@ -23,6 +23,7 @@ import {
 } from '../core/store'
 import { applyTheme, currentTheme, THEMES, type ThemeKey } from '../core/theme'
 import ChevronIcon from '../components/ChevronIcon.vue'
+import SessionOpsIcon from '../components/SessionOpsIcon.vue'
 import UiIcon from '../components/UiIcon.vue'
 import * as sessionApi from '../api/session'
 import { parseDateTime, relativeDayText } from '../core/date'
@@ -116,6 +117,36 @@ async function commitRename() {
 }
 
 const initial = computed(() => (state.account || '我').trim().charAt(0).toUpperCase())
+
+/**
+ * 行内操作按钮的悬停意图：停留够久才显形。
+ * 原来 hover 立刻出现，用户「想切过去」顺手一点正好落在归档/删除上，
+ * 直接把会话归档了。延迟期间按钮不接收点击（CSS 里 pointer-events 还是 none），
+ * 误点会落到 .row 上，什么都不会发生。
+ */
+const OPS_DELAY = 320
+const opsRow = ref<number | null>(null)
+let opsTimer: number | null = null
+
+function enterRow(id: number) {
+  if (opsTimer !== null) window.clearTimeout(opsTimer)
+  opsTimer = window.setTimeout(() => {
+    opsRow.value = id
+    opsTimer = null
+  }, OPS_DELAY)
+}
+
+function leaveRow(id: number) {
+  if (opsTimer !== null) {
+    window.clearTimeout(opsTimer)
+    opsTimer = null
+  }
+  if (opsRow.value === id) opsRow.value = null
+}
+
+onBeforeUnmount(() => {
+  if (opsTimer !== null) window.clearTimeout(opsTimer)
+})
 
 /** 当前会话还没发过消息：再点「新对话」只会复用它，按钮给一句说明，免得以为没点上 */
 const currentUntouched = computed(
@@ -211,19 +242,21 @@ function whenOf(raw: string | null): string {
       </button>
     </nav>
 
+    <!-- 会话区块属于对话模块：切到插件库/通知等独立页时整块不再点亮（同一时刻只有一处选中），
+         点会话本身会切回对话模块。 -->
     <div class="rail-head">
       <h2 class="title">
         <button
           class="view-btn"
           type="button"
-          :data-on="!isArchivedView"
+          :data-on="state.mainView === 'chat' && !isArchivedView"
           @click="switchSessionView('active')"
         >会话</button>
         <span class="view-sep">/</span>
         <button
           class="view-btn"
           type="button"
-          :data-on="isArchivedView"
+          :data-on="state.mainView === 'chat' && isArchivedView"
           @click="switchSessionView('archived')"
         >已归档</button>
       </h2>
@@ -248,7 +281,12 @@ function whenOf(raw: string | null): string {
 
     <ul v-else-if="state.sessions.length" class="list">
       <li v-for="item in state.sessions" :key="item.id">
-        <div class="row" :data-active="state.sessionId === item.id">
+        <div
+          class="row"
+          :data-active="state.mainView === 'chat' && state.sessionId === item.id"
+          @mouseenter="enterRow(item.id)"
+          @mouseleave="leaveRow(item.id)"
+        >
           <form v-if="renaming?.id === item.id" class="rename" @submit.prevent="commitRename">
             <input
               v-model="renaming.text"
@@ -264,17 +302,46 @@ function whenOf(raw: string | null): string {
             v-else
             class="open"
             type="button"
-            title="打开这个会话；双击标题可以改名"
+            :aria-label="item.title || '新对话'"
             @click="openSession(item.id)"
             @dblclick="startRename(item)"
           >
             <span class="text">{{ item.title || '新对话' }}</span>
-            <span class="when">{{ whenOf(item.update_time) }}</span>
           </button>
-          <div v-if="renaming?.id !== item.id" class="ops">
-            <button v-if="isArchivedView" type="button" title="恢复到会话列表" @click="restore(item.id)">恢复</button>
-            <button v-else type="button" title="归档" @click="archive(item.id)">归档</button>
-            <button type="button" title="删除" class="danger" @click="remove(item.id)">删除</button>
+          <!-- 右侧操作位：常驻固定宽度（时间也放这里面），所以显不显按钮行宽都不变。
+               按钮由 enterRow 延迟显形；没显形时 opacity 0 + pointer-events:none，
+               点这块空白落到 .row（没有事件），不会误归档、也不会顺手打开会话。 -->
+          <div v-if="renaming?.id !== item.id" class="ops" :class="{ ready: opsRow === item.id }">
+            <span class="when">{{ whenOf(item.update_time) }}</span>
+            <div class="acts">
+              <button
+                v-if="isArchivedView"
+                type="button"
+                data-tip="恢复到会话列表"
+                aria-label="恢复到会话列表"
+                @click="restore(item.id)"
+              >
+                <SessionOpsIcon name="restore" />
+              </button>
+              <button
+                v-else
+                type="button"
+                data-tip="归档"
+                aria-label="归档"
+                @click="archive(item.id)"
+              >
+                <SessionOpsIcon name="archive" />
+              </button>
+              <button
+                type="button"
+                data-tip="删除"
+                aria-label="删除"
+                class="danger"
+                @click="remove(item.id)"
+              >
+                <SessionOpsIcon name="trash" />
+              </button>
+            </div>
           </div>
         </div>
       </li>
@@ -604,43 +671,99 @@ function whenOf(raw: string | null): string {
   font-weight: 500;
 }
 
-.when {
-  flex: 0 0 auto;
-  font-size: var(--t-xs);
-  line-height: 1;
-  color: var(--muted-soft);
-}
-
+/* 右侧操作位：宽度固定，时间与两个按钮都收在这 58px 里，
+   按钮显不显示都不会挤动标题、也不会把行挤高。 */
 .ops {
-  display: none;
-  gap: 2px;
+  position: relative;
+  display: flex;
+  flex: 0 0 58px;
+  align-items: center;
+  justify-content: flex-end;
   padding-right: 8px;
 }
 
-/* 悬停时把时间让给操作，行高不变，不会因为多两个按钮把列表挤高 */
-.row:hover .when,
-.row:focus-within .when {
-  display: none;
-}
-
-.row:hover .ops,
-.row:focus-within .ops {
-  display: flex;
-}
-
-.ops button {
+.when {
   font-size: var(--t-xs);
-  color: var(--muted);
-  padding: 2px 4px;
-  border-radius: var(--r-sm);
+  line-height: 1;
+  color: var(--muted-soft);
+  transition: opacity var(--dur) var(--ease);
 }
 
-.ops button:hover {
+/* 时间让位给按钮：只在按钮真的显形后切换。延迟那 320ms 里时间照常显示，
+   否则鼠标一进来时间先消失、按钮还没出来，看着像闪了一下。 */
+.ops.ready .when,
+.ops:focus-within .when {
+  opacity: 0;
+}
+
+/* 按钮盖在时间的位置上。未显形时 opacity 0 + pointer-events:none：
+   悬停延迟这段时间点下去落到 .row（没有事件），不会误归档、也不会顺手开会话。
+   显形由 enterRow 的悬停意图（.ready）驱动；键盘 Tab 聚焦仍可 :focus-within 显出来。 */
+.acts {
+  position: absolute;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.ops.ready .acts,
+.ops:focus-within .acts {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 按钮不写 position:relative —— 让 ::after 以 .acts 为定位基准，
+   两枚按钮的提示落在同一块（整组左侧），不会盖住旁边那枚按钮。 */
+.acts button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-sm);
+  color: var(--muted-soft);
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+/* 文字提示：发丝线小标签，落在整组按钮左侧、与按钮同高。
+   不用原生 title——延迟长、样式跟着系统走，和这套纸面语言不搭。
+   位置收在行高以内（上方会被列表滚动口裁掉，向右会撑出横向滚动）。
+   悬停 450ms 才出现：先看清按钮，再给文字，不抢。 */
+.acts button::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: 50%;
+  right: calc(100% + 7px);
+  padding: 3px 7px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  background: var(--paper-raised);
+  color: var(--ink-soft);
+  font-size: var(--t-xs);
+  line-height: 1.2;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translate(4px, -50%);
+  pointer-events: none;
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+.acts button:hover::after,
+.acts button:focus-visible::after {
+  opacity: 1;
+  transform: translate(0, -50%);
+  transition-delay: 0.45s;
+}
+
+.acts button:hover {
   color: var(--ink);
   background: var(--paper-sunken);
 }
 
-.ops .danger:hover {
+.acts .danger:hover {
   color: var(--alert);
 }
 

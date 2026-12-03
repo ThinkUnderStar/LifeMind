@@ -7,7 +7,7 @@
  * - **面板里的业务数据不归这里管**。日程的列表、统计、系列都由面板组件自己拉，
  *   store 只递增 `panelEpoch` 通知它「数据可能变了」。这样加一个插件不必改 store。
  */
-import { reactive } from 'vue'
+import { isReactive, reactive } from 'vue'
 import type {
   AgentTask,
   ApprovalPayload,
@@ -149,6 +149,18 @@ export const state = reactive({
 
   streaming: false,
   /**
+   * 停止按钮的点击保护：本轮刚发出去的 0.5 秒内不可点。
+   * 新一轮进图前后端会先清掉上一轮残留的停止信号，太早点下去的停止
+   * 可能正好被这次清理吃掉，表现为「点了停止但还在生成」。
+   */
+  stopLocked: false,
+  /**
+   * 停止只点一次：点下后按钮就地按下、保持禁用直到本轮结束。
+   * 后端只写一次 Redis 信号，重复点没有意义；重复请求反而可能把信号覆盖乱。
+   * 新一轮（send/respond/rewrite/backtrack）开始时复位。
+   */
+  stopping: false,
+  /**
    * 当前显示会话的联网开关，值来自 getSessionPrefs（按会话隔离，不全局共享）。
    * 默认关，后端也是显式 1 才联网；开关放运行时 config 传给 agent，模型改不了。
    */
@@ -201,6 +213,27 @@ let snapshotTimer: number | null = null
 /** 区分「用户点停止」和「刷新/关闭页面」：前者标「已停止」，后者交给快照复原 */
 let unloading = false
 
+/**
+ * 开跑后的停止按钮保护（毫秒）。
+ *
+ * 为什么需要：新一轮在服务端进来时会先清掉上一轮残留的停止键（`clear_interrupt`），
+ * 那一小段时间里点下去的停止会被这次清理抹掉，用户看到的是「点了停止还在生成」。
+ * 等 0.5 秒再放行，两个动作的时间顺序就确定了；0.5 秒也远小于任何模型的首次响应。
+ */
+const STOP_GUARD_MS = 500
+let stopGuardTimer: number | null = null
+
+function armStopGuard(): void {
+  state.stopLocked = true
+  // 新一轮开始：上一轮那个「只点一次」的停止态作废，按钮恢复可点
+  state.stopping = false
+  if (stopGuardTimer !== null) window.clearTimeout(stopGuardTimer)
+  stopGuardTimer = window.setTimeout(() => {
+    stopGuardTimer = null
+    state.stopLocked = false
+  }, STOP_GUARD_MS)
+}
+
 function runOf(sid: number | null): SessionRun | null {
   return sid == null ? null : runs.get(sid) ?? null
 }
@@ -232,6 +265,9 @@ function ensureRun(sid: number): SessionRun {
 function syncActive(run: SessionRun | null) {
   if (!run || run.sessionId !== state.sessionId) return
   state.messages = run.messages
+  // Vue 会把普通数组包成 Proxy 存进 state.messages，但 run 手里可能还是那份原始数组：
+  // 之后 handleEvent 改原始元素不触发更新，逐字就变成一次性刷出。反赋一次，两边同一份。
+  run.messages = state.messages
   state.pending = run.pending
   state.liveTools = run.liveTools
   state.streaming = run.streaming
@@ -794,6 +830,8 @@ export async function switchSessionView(view: 'active' | 'archived'): Promise<vo
   if (state.sessionView === view) return
   state.sessionView = view
   localStorage.setItem(SESSION_VIEW_KEY, view)
+  // 这是对话模块自己的切换：在独立页点它要回到对话，否则改完看不到列表
+  setMainView('chat')
   await loadSessions()
 }
 
@@ -883,6 +921,10 @@ function groupTasksByBind(tasks: AgentTask[]): Map<string, AgentTask[]> {
  * 快照在上一轮续流结束时已经删掉，后面再刷新也不会主动回头看，于是看起来像 AI 没回。
  * 这里给这种会话挂几次延迟对账，后端一旦落库就把完整回复补回来。 */
 const lateReplyTimers: number[] = []
+/** 每个会话对账计划的最新代号：后挂的计划会让前一批定时器整体失效，避免同一轮跑出好几批 */
+const lateReplyGen = new Map<number, number>()
+/** 正在进行中的对账会话：并发进入时直接放弃，防止同一轮被补成两条 */
+const reconcilingSids = new Set<number>()
 
 function clearLateReplyTimers(): void {
   while (lateReplyTimers.length) window.clearTimeout(lateReplyTimers.pop()!)
@@ -919,6 +961,12 @@ async function reconcileReplyOnce(sid: number): Promise<boolean> {
     .some((m) => m.role === 'assistant' && m.id !== null)
   if (committed) return true
 
+  // 同一会话同一时刻只允许一次对账：done/stop/finally/rewrite 都会挂定时器，
+  // 两档同时到点时会各查一次历史，都判定「还没落库」，然后一前一后各追加一条，
+  // 界面上就成了两条一模一样的回复（最近一次「好，这次先停在这里」×2 就是这么来的）。
+  if (reconcilingSids.has(sid)) return false
+  reconcilingSids.add(sid)
+
   try {
     const [page, allTasks] = await Promise.all([
       chatApi.listMessages(sid, null, 30),
@@ -929,6 +977,13 @@ async function reconcileReplyOnce(sid: number): Promise<boolean> {
     if (state.sessionId !== sid || state.streaming || (currentRun && currentRun.streaming)) return false
     // await 期间也可能弹出了确认卡，同样不能再用旧回复补
     if (currentRun && currentRun.pending) return false
+    // await 期间别的对账可能已经把回复补上了（或历史被重新加载），再补一次就重复了
+    let localUserIdx = -1
+    for (let i = state.messages.length - 1; i >= 0; i--) {
+      if (state.messages[i].role === 'user') { localUserIdx = i; break }
+    }
+    if (localUserIdx >= 0 && state.messages.slice(localUserIdx + 1)
+      .some((m) => m.role === 'assistant' && m.id !== null)) return true
     const records = page.records.filter((m) => m.role !== 'system')
     // 不能简单取「最后一条 assistant」：本轮 user 消息刚发出时本地 id 是 null
     //（save_human 落库后前端不回填），拿 id 比较挡不住上一轮的旧回复，会把它
@@ -958,6 +1013,8 @@ async function reconcileReplyOnce(sid: number): Promise<boolean> {
       createTime: backendLast.create_time,
     }
     // 末尾那条未落库的 assistant（空气泡或半截）直接换成后端完整回复，否则追加
+    // 已经存在同一条（同 key/id）就不再动：多批定时器/刷新恢复叠加时也不能重复上屏
+    if (state.messages.some((m) => m.key === reply.key)) return true
     const tail = state.messages[state.messages.length - 1]
     state.messages = tail && tail.role === 'assistant' && tail.id === null
       ? [...state.messages.slice(0, -1), reply]
@@ -973,6 +1030,45 @@ async function reconcileReplyOnce(sid: number): Promise<boolean> {
     return true
   } catch {
     return false // 对账失败不影响当前界面，下一次定时器再试
+  } finally {
+    reconcilingSids.delete(sid)
+  }
+}
+
+/**
+ * 刚发出的用户消息 id 是 null（push 时本地还没有库记录），但「改写 / 重新生成」
+ * 要拿 messageId 调 backtrack。不补的话，本轮最后一条用户消息在刷新页面或
+ * 重开会话之前都改不了——这就是「有的时候最后一条改不了」的原因。
+ * 一轮结束后拉一次历史，按内容把 id 补回本地这条消息（历史加载用的是同一批 id）。
+ */
+const backfillingSids = new Set<number>()
+
+async function backfillLastUserId(sid: number): Promise<void> {
+  const run = runOf(sid)
+  const arr = run ? run.messages : state.sessionId === sid ? state.messages : null
+  if (!arr) return
+  let local: UiMessage | null = null
+  for (let i = arr.length - 1; i >= 0; i--) {
+    if (arr[i].role === 'user') { local = arr[i]; break }
+  }
+  if (!local || local.id !== null) return
+  if (backfillingSids.has(sid)) return
+  backfillingSids.add(sid)
+  try {
+    const page = await chatApi.listMessages(sid, null, 30)
+    if (local.id !== null) return // await 期间别的路径补上了
+    const records = page.records.filter((m) => m.role !== 'system')
+    // 同内容可能发过多次，从后往前取最近那条，才对得上本轮
+    for (let i = records.length - 1; i >= 0; i--) {
+      if (records[i].role === 'user' && records[i].content === local.content) {
+        local.id = records[i].id
+        break
+      }
+    }
+  } catch {
+    // 补不到不影响对话：下一轮 done 或下次进会话时还会再补
+  } finally {
+    backfillingSids.delete(sid)
   }
 }
 
@@ -981,10 +1077,37 @@ function scheduleLateReplyCheck(sid: number): void {
   // 前段排密一点，让后端一落库就补上——原来 20s 那档刚好错过落库时刻，
   // 用户要干等到 35s 那档才看到回复，中间界面空白就像「回复没了」。
   // 补上后 committed 判断会让后续定时器快速空转，不会重复请求。
+  // 每挂一次就换一代：同一轮 done / stop / finally 会重复挂，旧批次整体作废，
+  // 否则两批定时器同时到点会并发对账（重复补回复的根因之一）。
+  const gen = (lateReplyGen.get(sid) ?? 0) + 1
+  lateReplyGen.set(sid, gen)
   for (const delay of [1000, 2500, 4500, 7000, 10000, 14000, 18000, 22000, 28000, 35000, 45000, 60000, 80000]) {
     lateReplyTimers.push(window.setTimeout(() => {
+      if (lateReplyGen.get(sid) !== gen) return
       void reconcileReplyOnce(sid)
     }, delay))
+  }
+  // 最后一档还没补回来（图挂了、会话被清、连接彻底断了）：
+  // 收掉那个一直转圈的空等待气泡，不能让 thinking 永远转下去。
+  lateReplyTimers.push(window.setTimeout(() => {
+    if (lateReplyGen.get(sid) !== gen) return
+    settleOrphanReply(sid)
+  }, 90000))
+}
+
+/**
+ * 后端始终没落库时的收尾：把仍在等待的空回复气泡摘掉。
+ * 只在没有流、没有确认卡、且末尾确实是个空 assistant 时动手；
+ * 对账已经补上内容的（id 非空）不碰。
+ */
+function settleOrphanReply(sid: number): void {
+  if (state.sessionId !== sid || state.streaming) return
+  const run = runOf(sid)
+  if (run && run.streaming) return
+  const tail = state.messages[state.messages.length - 1]
+  if (tail && tail.role === 'assistant' && tail.id === null && !tail.content) {
+    state.messages = state.messages.filter((m) => m.key !== tail.key)
+    if (run) run.messages = state.messages
   }
 }
 
@@ -1006,6 +1129,8 @@ export async function openSession(id: number, silent = false): Promise<boolean> 
 
   state.sessionId = id
   state.panelParams = {}
+  // 停止态属于某一轮：切会话后不 inherited，否则 B 会话的停止键会显示成 A 的按下态
+  state.stopping = false
   persistSelected(id)
   const prefs = getSessionPrefs(id)
   state.webSearch = prefs.webSearch
@@ -1015,6 +1140,7 @@ export async function openSession(id: number, silent = false): Promise<boolean> 
   // 回到还有自己在跑的那一轮：直接用它攒下的数组，不重新拉历史（会把没落库的半截冲掉）
   const run = runs.get(id)
   if (run) {
+    state.chatLoading = false
     syncActive(run)
     return true
   }
@@ -1025,6 +1151,10 @@ export async function openSession(id: number, silent = false): Promise<boolean> 
   state.streaming = false
   state.historyCursor = null
   state.historyHasMore = false
+  // 先立起加载态再拉历史：否则「清空 messages → 接口返回」这段会渲染空会话的引导页
+  //（「说一件事，它替你去记。」），看起来就像这个会话没有记录。
+  // 两处 await（消息 + 待确认中断）串起来有几百毫秒，够看见闪一下了。
+  state.chatLoading = true
 
   try {
     const [page, allTasks] = await Promise.all([
@@ -1067,6 +1197,10 @@ export async function openSession(id: number, silent = false): Promise<boolean> 
     if (!runs.has(id)) scheduleLateReplyCheck(id)
     if (!silent) toast(messageOf(error), 'error')
     return false
+  } finally {
+    // 只由发起这次打开的人收尾：切太快时后面那轮 open 已经接手，
+    // 这里再关会把新会话也变成「没有加载态」。
+    if (seq === openSeq) state.chatLoading = false
   }
 }
 
@@ -1135,12 +1269,52 @@ function findReply(messages: UiMessage[], key: string | null): UiMessage | null 
 }
 
 /**
+ * 原地替换消息数组，别用 `run.messages = [...]` 直接赋值。
+ *
+ * `run.messages` 平时是 state.messages 那个响应式数组，元素也是 Proxy；
+ * 一旦赋成 filter / 展开出来的普通数组，run 就握着一份脱钩的原始数据——
+ * 之后 `reply.content += chunk` 改的是原始对象，Vue 完全不知道，
+ * 逐字追加会攒起来，等到别处触发重渲染才「哗」地一次性铺满。
+ * splice 是在 Proxy 上原地改，身份不变，逐帧更新才连得上。
+ */
+function replaceMessages(run: SessionRun, next: UiMessage[]) {
+  const target = run.messages
+  if (isReactive(target)) {
+    target.splice(0, target.length, ...next)
+    return
+  }
+  // 已经被赋过普通数组（历史轮次留下的脱钩状态）：当前会话从 state 取回 Proxy
+  if (run.sessionId === state.sessionId && isReactive(state.messages)) {
+    const live = state.messages
+    live.splice(0, live.length, ...next)
+    run.messages = live
+    return
+  }
+  run.messages = next
+}
+
+/**
+ * 把当前会话 run 手里的普通数组搬回响应式数组。
+ *
+ * 兜底用：只要某次误赋值把 run.messages 换成了原始数组，这里先把内容搬到
+ * state.messages（Proxy）上、再让 run 指过去，逐字写入就能恢复自愈。
+ */
+function adoptLiveMessages(run: SessionRun) {
+  if (isReactive(run.messages)) return
+  if (run.sessionId !== state.sessionId || !isReactive(state.messages)) return
+  const live = state.messages
+  live.splice(0, live.length, ...run.messages)
+  run.messages = live
+}
+
+/**
  * 事件落到发起它的那一轮，不是当前显示的那一轮。
  * 这样切走以后 A 的流继续写 A 的数组，B 的确认卡也不会被 A 的 interrupt 顶掉。
  */
 function handleEvent(evt: SseEvent, replyKey: string | null, sid: number) {
   const run = runOf(sid)
   if (!run) return
+  adoptLiveMessages(run)
   // 重连游标：后端帧列表从 0 编号，我们收到一帧就 +1（初始 -1）。
   // expired 是重连失败的特殊帧，不在后端帧序列里，不能计数。
   if (evt.type !== 'expired') run.lastSeq += 1
@@ -1180,7 +1354,12 @@ function handleEvent(evt: SseEvent, replyKey: string | null, sid: number) {
       // 只落 streaming 标志。空气泡清理放到 send/respond 的 finally：
       // done 之后同一轮可能还有 recoverAfterExpiry 等逻辑按 replyKey 找这条消息，
       // 在这里直接删会让它找不到，正常的「先工具后文本」回复也会被误伤。
-      if (reply) reply.streaming = false
+      //
+      // 但有内容才关流式态：中断话术 / 违规回复这类「写死消息」不走 text 帧，
+      // done 时这条还是空的。立刻关掉的话，从 done 到对账把落库内容换回来
+      // （约 1~2s）之间，下方会什么都不显示。留着 thinking，等 reconcileReplyOnce
+      // 整条替换（新消息自带 streaming=false），用户看到的就是连续的动态等待。
+      if (reply && reply.content) reply.streaming = false
       // 停止按钮绑的是 run.streaming（经 syncActive 到 state.streaming），不是 reply.streaming。
       // 原来只等 send 的 finally 关它，而 finally 要等 SSE 连接物理关闭才执行；
       // done 帧到了就说明这一轮真的结束了，这里立即关掉，按钮马上变回发送态，
@@ -1196,6 +1375,8 @@ function handleEvent(evt: SseEvent, replyKey: string | null, sid: number) {
       // 前端一个字都收不到，全靠对账从数据库拉「好，这次先停在这里」。
       // 正常轮次 text 帧已推完，committed 判断会让它快速空转，不会重复请求。
       scheduleLateReplyCheck(sid)
+      // 本轮 user 已落库，把它的 id 补回来，这条消息才能点「改写」
+      void backfillLastUserId(sid)
       break
 
     case 'error':
@@ -1256,6 +1437,15 @@ async function recoverAfterExpiry(sid: number, replyKey: string | null): Promise
 
 /** 追加一条空的 AI 回复占位，返回它的 key（用 key 而不是对象，避免持有非响应式原始引用） */
 function pushReply(run: SessionRun): string {
+  adoptLiveMessages(run)
+  // 上一轮收尾时把空气泡留着等对账补「写死话术」，用户没等它回来就发了新消息：
+  // 先把这条孤儿摘掉，避免本轮再 push 一个后叠出两个 AI 头像。
+  const tail = run.messages[run.messages.length - 1]
+  if (tail && tail.role === 'assistant' && tail.id === null && !tail.content) {
+    // 原地摘除，别 filter 出普通数组（见 replaceMessages 的说明）
+    const at = run.messages.findIndex((m) => m.key === tail.key)
+    if (at >= 0) run.messages.splice(at, 1)
+  }
   const key = nextKey()
   run.messages.push({ key, id: null, role: 'assistant', content: '', streaming: true, createTime: new Date().toISOString() })
   return key
@@ -1292,6 +1482,8 @@ export async function send(text: string): Promise<void> {
   run.liveTools = []
   run.streaming = true
   run.aborted = false
+  // 刚发出去：先锁 0.5 秒，别让这次点击赶在服务端清理旧信号之前
+  armStopGuard()
   const controller = new AbortController()
   run.controller = controller
   // 立刻写一份空快照：可能在第一个字吐出来之前就刷新，那时也要知道这里中断过
@@ -1320,24 +1512,23 @@ export async function send(text: string): Promise<void> {
       saveSnapshot(run)
     } else {
       // 空回复就别留一个空气泡在界面上
-      if (reply && !reply.content) run.messages = run.messages.filter((m) => m.key !== replyKey)
+      if (reply && !reply.content) replaceMessages(run, run.messages.filter((m) => m.key !== replyKey))
       toast(messageOf(error), 'error')
     }
   } finally {
     const reply = findReply(run.messages, replyKey)
-    if (reply) reply.streaming = false
-    // 整轮结束（含挂确认卡）：还没吐出一个字就收尾的气泡不能留，
-    // 否则下一轮 pushReply 时界面上会叠出两个 AI 头像，刷新后才消失。
-    // 放在 finally 而不是 done 帧：图可能在 done 之后还有对账逻辑要按 replyKey 找消息。
-    if (!aborted && reply && !reply.content) {
-      run.messages = run.messages.filter((m) => m.key !== replyKey)
-    }
+    // 有内容才关流式态：空回复说明中断 / 违规这类写死话术还没被对账补回来，
+    // 保持 thinking 让下方一直是动态等待；对账整条替换时会自带 streaming=false。
+    // 孤儿空气泡由下一轮 pushReply 开头摘除，不会再叠出两个头像。
+    if (reply && reply.content) reply.streaming = false
     // 中断的这轮要留住 replyKey，pagehide 时才能把半截文本写进快照
     if (!aborted) run.replyKey = null
     run.streaming = false
     run.controller = null
     if (!aborted) dropSnapshot(sid)
     syncActive(run)
+    // 兜底：done 帧没到（连接异常）时也补一次 user id，否则这条消息一直不能改写
+    if (!aborted) void backfillLastUserId(sid)
     // 首轮之后后端可能把标题从「新对话」改成了摘要，静默重取，别把会话栏闪成骨架
     loadSessions(true)
   }
@@ -1347,6 +1538,11 @@ export async function send(text: string): Promise<void> {
 export async function respond(choice: 'approve' | 'reject', editContent?: string): Promise<void> {
   const sid = state.sessionId
   if (sid === null || !state.pending) return
+  // 卡片自带的轮次指纹 + 唯一 id：后端拿 anchor 判断轮次、拿 id 精确指定恢复哪张卡。
+  // 读的是点下去这一刻的 payload，不是 run.pending（上面第四行起会被清空）。
+  // 两个字段都随 pending 存进 sessionStorage 快照，刷新后原样带回。
+  const anchor = state.pending.anchor
+  const interrupt_id = state.pending.interrupt_id
   // 只回应当前这张卡所属的会话；后台那轮的卡不会跑到这里来
   const prefs = getSessionPrefs(sid)
   const run = ensureRun(sid)
@@ -1357,6 +1553,8 @@ export async function respond(choice: 'approve' | 'reject', editContent?: string
   run.liveTools = []
   run.streaming = true
   run.aborted = false
+  // 刚发出去：先锁 0.5 秒，别让这次点击赶在服务端清理旧信号之前
+  armStopGuard()
   const controller = new AbortController()
   run.controller = controller
   // 立刻写一份空快照：可能在第一个字吐出来之前就刷新，那时也要知道这里中断过
@@ -1367,12 +1565,12 @@ export async function respond(choice: 'approve' | 'reject', editContent?: string
   let aborted = false
   try {
     await chatApi.resumeChat(
-      { conversationId: sid, choice, editContent, webSearch: prefs.webSearch, agentPermission: prefs.permission },
+      { conversationId: sid, choice, editContent, webSearch: prefs.webSearch, agentPermission: prefs.permission, anchor, interrupt_id },
       { signal: controller.signal, onEvent: (evt) => handleEvent(evt, replyKey, sid) },
     )
   } catch (error) {
     const reply = findReply(run.messages, replyKey)
-    if (reply && !reply.content) run.messages = run.messages.filter((m) => m.key !== replyKey)
+    if (reply && !reply.content) replaceMessages(run, run.messages.filter((m) => m.key !== replyKey))
     if ((error as Error)?.name === 'AbortError' || unloading) {
       aborted = true
       run.aborted = true
@@ -1382,11 +1580,8 @@ export async function respond(choice: 'approve' | 'reject', editContent?: string
     }
   } finally {
     const reply = findReply(run.messages, replyKey)
-    if (reply) {
-      reply.streaming = false
-      // 同 send：整轮没吐字就收尾，删掉空气泡，避免和下一轮叠成两个头像
-      if (!aborted && !reply.content) run.messages = run.messages.filter((m) => m.key !== replyKey)
-    }
+    // 同 send：有内容才关流式态，空回复留给对账补写死话术，期间保持动态等待。
+    if (reply && reply.content) reply.streaming = false
     if (!aborted) run.replyKey = null
     run.streaming = false
     run.controller = null
@@ -1422,6 +1617,9 @@ export async function stop(): Promise<void> {
     toast('请先完成工具确认，再停止生成', 'info')
     return
   }
+  // 只点一次：按下后按钮原地保持禁用，重复触发直接忽略。
+  if (state.stopping) return
+  state.stopping = true
 
   try {
     // 只写中断信号。剩下的全交给后端：它在检查点停下、落库截断内容、
@@ -1429,6 +1627,8 @@ export async function stop(): Promise<void> {
     // 这里不 abort、不动本地消息、不关 streaming——那会把后半段流丢掉。
     await chatApi.stopChat(sid)
   } catch (error) {
+    // 请求没发出去就别把按钮锁死，允许再点一次
+    state.stopping = false
     toast(`停止失败：${messageOf(error)}`, 'error')
   }
 
@@ -1468,53 +1668,74 @@ export async function rewrite(messageId: number, content: string): Promise<void>
   const replyKey = nextKey()
   const reply: UiMessage = { key: replyKey, id: null, role: 'assistant', content: '', streaming: true, createTime: now }
 
+  // 保留旧列表：请求若在进图之前就被拒（会话不属于我、消息不是用户消息），
+  // 要能原样还回去，不能让用户白丢一段对话。
+  // 必须是浅拷贝：begin() 改的是同一个数组（原地 splice），直接存引用会被一起改掉。
+  const originMessages = [...run.messages]
+  const originReplyKey = run.replyKey
   let begun = false
   const begin = () => {
     if (begun) return
     begun = true
-    run.messages = [...run.messages.slice(0, index), user, reply]
+    replaceMessages(run, [...run.messages.slice(0, index), user, reply])
     syncActive(run)
   }
+  // 和 send 一样，点下「重新生成」就立即截断并插入空气泡：
+  // 下方马上出现动态等待，而不是继续挂着上一轮的半截回复干等首帧
+  // （gate + 记忆检索实测要十几秒，那段时间界面看着像没反应）。
+  begin()
 
   run.replyKey = replyKey
   run.lastSeq = -1
   run.streaming = true
   run.aborted = false
+  // 刚发出去：先锁 0.5 秒，别让这次点击赶在服务端清理旧信号之前
+  armStopGuard()
   run.liveTools = []
   run.pending = null
   const controller = new AbortController()
   run.controller = controller
-  // 立刻写一份空快照：可能在第一个字吐出来之前就刷新，那时也要知道这里中断过
+  // 立刻写一份快照：可能在第一个字吐出来之前就刷新，那时也要知道这里在重新生成
   dropSnapshot(sid)
   saveSnapshot(run)
   syncActive(run)
 
   let aborted = false
+  let received = false
   try {
     await chatApi.backtrackChat(
       { conversationId: sid, messageId, content: text, webSearch: prefs.webSearch, agentPermission: prefs.permission, chatMode: prefs.chatMode },
       {
         signal: controller.signal,
         onEvent: (evt) => {
+          received = true
           begin()
           handleEvent(evt, replyKey, sid)
         },
       },
     )
   } catch (error) {
-    const live = findReply(run.messages, replyKey)
     if ((error as Error)?.name === 'AbortError' || unloading) {
       aborted = true
       run.aborted = true
-      if (!unloading && live) live.content += '\n\n（已停止）'
+      // 同 send：不写本地伪造话术（「（已停止）」之类），已吐出的内容原样留着，
+      // 后端落库后由对账补回。
       saveSnapshot(run)
     } else {
+      // 一帧都没收到：请求在进图前就被拒，把界面恢复成点「重新生成」之前的样子，
+      // 不能让用户因为一次失败的重新生成丢掉原对话。
+      if (!received) {
+        replaceMessages(run, originMessages)
+        run.replyKey = originReplyKey
+        syncActive(run)
+      }
       toast(messageOf(error), 'error')
     }
   } finally {
     // 没 begun 说明请求在进图前就被拒了：界面保持原样，不截断、不留空气泡
     const live = findReply(run.messages, replyKey)
-    if (live) live.streaming = false
+    // 同 send：空回复不关流式态，让写死话术对账回来之前一直是动态等待
+    if (live && live.content) live.streaming = false
     if (!aborted) run.replyKey = null
     run.streaming = false
     run.controller = null
@@ -1723,7 +1944,9 @@ async function restoreSnapshot(sid: number): Promise<void> {
     // 重连可能没补齐（帧缓冲被顶掉、某帧漏渲染等）：结束时以后端历史为准校正这条回复
     await adoptHistoryReply(sid, run, snap.replyKey)
     const reply = findReply(run.messages, snap.replyKey)
-    if (reply) reply.streaming = false
+    // 空回复先别关：写死话术要靠下面的 scheduleLateReplyCheck 对账补回，
+    // 这期间保持 thinking，别让下方出现空白。
+    if (reply && reply.content) reply.streaming = false
     run.replyKey = null
     run.streaming = false
     run.controller = null

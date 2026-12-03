@@ -163,16 +163,34 @@ class PlannerLlmManager:
 
     @classmethod
     def get_planner_llm(cls) -> Runnable:
-        sig = settings.PLANNER_MODEL_NAME
+        # 2026-12-03：本地 deepseek-r1:8b 5.2GB，Ollama 显存被 embedding+llama3.2 占满时
+        # 直接 500「model failed to load」，任务回溯必崩。改成 provider 可配：
+        # openai = DeepSeek 官网（复用 chat 的 base_url/api_key，实测 ~0.55s/次）；
+        # ollama = 原本地路径，随时可切回。签名带上 url/key，Nacos 热更新能换实例。
+        sig = (
+            settings.PLANNER_MODEL_PROVIDER,
+            settings.PLANNER_MODEL_NAME,
+            settings.CHAT_MODEL_BASE_URL,
+            settings.CHAT_MODEL_API_KEY,
+        )
 
         if sig not in cls._cache:
-            planner_llm = ChatOllama(
-                model=settings.PLANNER_MODEL_NAME,
-                temperature=0.2,
-                # deepseek-r1 默认开 thinking：哪怕只输出一份任务清单，也要先写 1300+ 字推理，
-                # 实测 24s vs 关掉后 0.7s。规划是结构化抽取，不需要推理，显式关掉。
-                reasoning=False,
-            )
+            if (settings.PLANNER_MODEL_PROVIDER or "").lower() == "openai":
+                planner_llm = ChatOpenAI(
+                    model=settings.PLANNER_MODEL_NAME,
+                    temperature=0.2,
+                    base_url=settings.CHAT_MODEL_BASE_URL,
+                    api_key=settings.CHAT_MODEL_API_KEY,
+                    extra_body={"thinking": {"type": "disabled"}},
+                )
+            else:
+                planner_llm = ChatOllama(
+                    model=settings.PLANNER_MODEL_NAME,
+                    temperature=0.2,
+                    # deepseek-r1 默认开 thinking：哪怕只输出一份任务清单，也要先写 1300+ 字推理，
+                    # 实测 24s vs 关掉后 0.7s。规划是结构化抽取，不需要推理，显式关掉。
+                    reasoning=False,
+                )
             # 模型结构化输出
             planner_llm_structured = planner_llm.with_structured_output(schema=PlannerOutput)
 
