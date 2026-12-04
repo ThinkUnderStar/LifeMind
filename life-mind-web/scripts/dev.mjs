@@ -194,16 +194,51 @@ async function main() {
   }
 
   say(`[web] 启动 Vite（${DEV_PORT}）…`)
+  // Vite 的输出接过来自己转发，而不是一把 'inherit'：
+  // 1. stdout/stderr 走 pipe 后边转发边留一份环形缓冲。Vite 提前挂掉时能把最后几行打出来，
+  //    而排查端口占用靠的正是那行 "Port 5173 is already in use"，光有退出码等于没线索；
+  // 2. stdin 不无条件继承，规则见下面 spawn 前的注释。
+  const viteTail = []
+  const pushViteLog = (chunk, stream) => {
+    const text = String(chunk)
+    stream.write(text)
+    viteTail.push(text)
+    // 只留最近 40 段，够覆盖一次启动期的报错，不会无限增长
+    if (viteTail.length > 40) viteTail.shift()
+  }
+  // stdin 只在父进程确实有终端时才继承：终端里手敲 `npm run dev` 时 isTTY 为真，
+  // Vite 的快捷键（h 帮助 / r 重启 / u 刷新）照旧可用；用无窗口或重定向方式拉起时
+  // stdin 可能是个无效句柄，继承过去会让 Vite 起来就退（实测出现过 exit code 5，无任何输出），
+  // 所以这时直接 ignore。
   viteProc = spawn(process.execPath, [viteEntry, '--port', String(DEV_PORT)], {
     cwd: ROOT,
-    stdio: 'inherit',
+    stdio: [process.stdin.isTTY ? 'inherit' : 'ignore', 'pipe', 'pipe'],
     env: { ...process.env },
   })
+  viteProc.stdout?.on('data', (chunk) => pushViteLog(chunk, process.stdout))
+  viteProc.stderr?.on('data', (chunk) => pushViteLog(chunk, process.stderr))
   viteProc.on('exit', (code) => {
-    if (!shuttingDown) {
-      warn(`\n[web] Vite 退出了（code ${code}），一并关闭 nginx。`)
-      shutdown(code ?? 0)
+    if (shuttingDown) return
+    warn(`\n[web] Vite 退出了（code ${code}），一并关闭 nginx。`)
+    const detail = viteTail.join('').trim().split(/\r?\n/).slice(-10).join('\n')
+    if (detail) {
+      warn(`[web] Vite 最后的输出：\n${detail}\n`)
     }
+    if (/already in use|EADDRINUSE/i.test(detail)) {
+      warn(
+        `[web] ${DEV_PORT} 被别的进程占着——vite.config 里开了 strictPort，端口一被占就直接退出。\n` +
+          `      排查：netstat -ano | findstr :${DEV_PORT}，再 taskkill /PID <pid> /F。`,
+      )
+    } else if (!detail) {
+      // 一行输出都没有就挂，基本不是项目代码的问题，而是进程/端口层面被系统拒了
+      warn(
+        '[web] Vite 没留下任何输出就退出了，说明进程起不来而不是配置错。Windows 上常见两种：\n' +
+          '      ① 端口落在系统保留区间（Hyper-V / WSL 会预留一段，绑定时直接 ACCESS_DENIED，退出码 5）；\n' +
+          `         查保留段：netsh interface ipv4 show excludedportrange protocol=tcp\n` +
+          '      ② 无窗口方式拉起时控制台句柄异常，重跑一次通常就好。',
+      )
+    }
+    shutdown(code ?? 0)
   })
 
   await waitForPort(DEV_PORT, 'Vite')

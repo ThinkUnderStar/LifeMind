@@ -3,11 +3,13 @@
  * 确认卡。它是整个界面里唯一「用力」的地方，所以形态是插入对话流的一段，
  * 不是浮在屏幕中央的模态框：用户的视线刚读完上一句，卡片就出现在同一列里。
  *
- * 竖线与右侧面板的时间脊柱共用同一图形语言——「事情在这里发生」。
- * 没有圆角、没有阴影、没有遮罩，只有一条 3px 的线。
+ * 形态与到点提醒（NoticeLayer）同一族：一整张圆角纸片、四边同一条发丝线、
+ * 浮层投影，级别由顶栏那颗小圆点承担。不用左侧 3px 竖条——那会把卡片切成
+ * 「提示框 + 内容」两块，像十几年前的 alert，也压掉标题的分量。
  *
  * 后端给的是一段纯文本（动作 + 一行 JSON 参数），这里把它拆回结构：
  * 动作做标题，参数做字段表。拆不出来就原样显示，保证任何工具的确认卡都能用。
+ * 字段一律翻成人话：技术键名（item_ids 之类）不上屏，编号列表折成「N 条：…」。
  */
 import { computed, ref, watch } from 'vue'
 import { respond, state } from '../core/store'
@@ -40,6 +42,11 @@ const FIELD_LABELS: Record<string, string> = {
   query: '搜索内容',
   collection_name: '知识库',
   memory: '记忆内容',
+  item_id: '条目',
+  item_ids: '条目',
+  task_id: '任务',
+  task_ids: '任务',
+  ids: '条目',
 }
 
 function labelOf(key: string): string {
@@ -58,6 +65,17 @@ function valueOf(key: string, value: unknown): string {
       .join('、')
   }
   if (typeof value === 'boolean') return value ? '是' : '否'
+  // 编号数组：直接 toString 就是 "[140,139,136]" 这种内部结构，读的人根本不知道在删什么。
+  // 先给条数，再给编号——用户要确认的是「几条」，编号只是可核对的凭据。
+  if (Array.isArray(value)) {
+    if (!value.length) return '无'
+    const flat = value.map((v) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v)))
+    if (/(^|_)ids$/.test(key)) {
+      const shown = flat.slice(0, 8).map((id) => `#${id}`).join('、')
+      return flat.length > 8 ? `${flat.length} 条：${shown} 等` : `${flat.length} 条：${shown}`
+    }
+    return flat.join('、')
+  }
   if (typeof value === 'object') return JSON.stringify(value)
   // Java 的 "yyyy-MM-dd HH:mm:ss"：秒位对用户没用，去掉后也更好扫读
   const text = String(value)
@@ -177,22 +195,22 @@ async function submitEdit() {
 <style scoped>
 .ask {
   margin: var(--s4) 0 var(--s5);
-  padding-left: var(--s3);
-  border-left: 3px solid var(--signal);
   max-width: 40em;
 }
 
 .card {
-  background: var(--paper-raised);
-  border-radius: var(--r-lg);
   padding: var(--s4);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-lg);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-pop);
 }
 
 .head {
   display: flex;
   align-items: center;
-  gap: var(--s2);
-  margin-bottom: var(--s3);
+  gap: 6px;
+  margin-bottom: var(--s2);
 }
 
 .dot {
@@ -204,20 +222,22 @@ async function submitEdit() {
 
 .kicker {
   font-size: var(--t-xs);
-  color: var(--signal);
+  color: var(--muted);
   letter-spacing: 0.04em;
 }
 
 .action {
   margin: 0;
-  font-size: var(--t-lg);
+  font-size: var(--t-md);
   font-weight: 600;
-  line-height: var(--lh-tight);
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: var(--ink);
   overflow-wrap: anywhere;
 }
 
 .hint {
-  margin: var(--s1) 0 var(--s4);
+  margin: 6px 0 0;
   font-size: var(--t-xs);
   color: var(--muted);
 }
@@ -230,19 +250,20 @@ async function submitEdit() {
   overflow-wrap: anywhere;
 }
 
+/* 参数不画行间横线：分隔线会让纸片看起来像待填的表单格子，
+   靠左列标签与行距分段就够了 */
 .facts {
-  margin: 0;
-  border-top: 1px solid var(--rule);
+  margin: var(--s3) 0 0;
+  display: grid;
+  gap: 6px;
 }
 
 .fact {
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
+  grid-template-columns: 64px minmax(0, 1fr);
   gap: var(--s3);
-  padding: var(--s2) 0;
-  border-bottom: 1px solid var(--rule);
   font-size: var(--t-sm);
-  line-height: 1.5;
+  line-height: 1.6;
 }
 
 .fact dt {

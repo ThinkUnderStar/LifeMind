@@ -550,7 +550,9 @@ function autoGrow(event: Event) {
               v-html="renderMarkdown(message.content)"
             ></div>
             <template v-else-if="message.content">{{ message.content }}</template>
-            <span v-else-if="message.streaming" class="thinking" role="status" aria-label="正在生成回复">
+            <!-- 确认卡挂着时不显示「正在梳理相关信息」：图已经停在等人批准，
+                 再播进度文案会让用户以为它还在跑，而卡片又在等他点 -->
+            <span v-else-if="message.streaming && !state.pending" class="thinking" role="status" aria-label="正在生成回复">
               <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
               <span :key="thinkingStep" class="thinking-text" aria-hidden="true">{{ THINKING_HINTS[thinkingStep] }}</span>
             </span>

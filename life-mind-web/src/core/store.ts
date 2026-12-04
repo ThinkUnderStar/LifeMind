@@ -1451,6 +1451,29 @@ function pushReply(run: SessionRun): string {
   return key
 }
 
+/**
+ * 确认卡之后的续写：就着这一轮已有的那条 AI 气泡往下写，不新建。
+ *
+ * 确认发生在生成正文之前，气泡此刻是空的——但 planner 排好的任务清单正挂在它身上。
+ * 若照 send 那样 pushReply 新建一条，上面那条空气泡会被当成孤儿摘掉，清单就在
+ * 「点确认」这一刻整片消失（后端恢复后虽然还会补发 tasks 帧，但那几十秒是空的）。
+ *
+ * 找不到本地气泡（例如刷新后从历史恢复的一轮，消息都已落库带 id）才退回新建。
+ */
+function resumeReply(run: SessionRun): string {
+  adoptLiveMessages(run)
+  for (let i = run.messages.length - 1; i >= 0; i -= 1) {
+    const msg = run.messages[i]
+    if (msg.role === 'user') break
+    // 只认还没落库的那条：它的 taskBindId / tasks 就是本轮清单，接着写即可
+    if (msg.role === 'assistant' && msg.id === null) {
+      msg.streaming = true
+      return msg.key
+    }
+  }
+  return pushReply(run)
+}
+
 export async function send(text: string): Promise<void> {
   const content = text.trim()
   if (!content || state.streaming) return
@@ -1546,7 +1569,8 @@ export async function respond(choice: 'approve' | 'reject', editContent?: string
   // 只回应当前这张卡所属的会话；后台那轮的卡不会跑到这里来
   const prefs = getSessionPrefs(sid)
   const run = ensureRun(sid)
-  const replyKey = pushReply(run)
+  // 复用中断时那条气泡：任务清单挂在它上面，新建会让清单整片消失
+  const replyKey = resumeReply(run)
   run.replyKey = replyKey
   run.lastSeq = -1
   run.pending = null
