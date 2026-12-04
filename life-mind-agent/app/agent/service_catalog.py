@@ -131,7 +131,7 @@ def _validate_registry() -> None:
     """
     导入时自检登记表，写错就启动失败，而不是等用户点了插件才发现工具不生效。
 
-    检查四件事：
+    检查这几件事：
     1. 工具名必须以「插件key_」开头——前缀是判断归属的兜底依据，也方便人肉排查；
     2. 工具名不能重复——重名会让 `_TOOL_INDEX` 悄悄少一个，模型调用时取到另一个实现；
     3. 只读名单里的每个名字都得真实存在——拼错了不会报错，只会让那个工具变成
@@ -306,6 +306,9 @@ def is_sensitive_tool(tool_name: str) -> bool:
     这个方向的代价不对称——漏标只读工具只是多弹一次窗，
     漏标写操作就是模型能不经同意删掉用户的日程。
 
+    例外：健康插件（health）的工具一律不需要确认。情绪/健康这一路按产品口径
+    由 AI 直接调用，所以中断节点不为它们记录审批，run_tool 也不查审批表。
+
     Args:
         tool_name: 工具名
 
@@ -315,9 +318,14 @@ def is_sensitive_tool(tool_name: str) -> bool:
     if tool_name in BUILTIN_SENSITIVE_TOOL_NAMES:
         return True
 
-    # 既不是内置敏感工具，也不是服务工具（例如未知工具名）→ 返回 False 不会造成越权：
-    # 未知工具在 _TOOL_INDEX 里找不到实现，根本执行不了
-    if tool_name not in _TOOL_PLUGIN:
+    plugin_key = _TOOL_PLUGIN.get(tool_name)
+
+    # 不是服务工具（例如未知工具名）→ 返回 False 不会造成越权：
+    # 它在 _TOOL_INDEX 里找不到实现，根本执行不了
+    if plugin_key is None:
+        return False
+
+    if plugin_key == "health":
         return False
 
     return tool_name not in READONLY_TOOL_NAMES

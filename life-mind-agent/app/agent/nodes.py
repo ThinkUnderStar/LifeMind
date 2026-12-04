@@ -6,8 +6,9 @@ Agent 图节点集合（add_node 注册 17 个：编号 N1–N16，外加 gate �
 - 入口与分流：save_human_session_memory（用户消息落库）、generate_task_bind_id（本轮对话的任务绑定 UUID，
   写进 State，供 AI 消息与任务共用）、gate（三分类 0违规/1纯对话/2任务）、
   violation_reply（违规写死回复，不调模型）
-- 记忆装配：relevant_user_memories（用户级记忆，读 PG store）与 recall（本会话切片，读 Milvus）
-  由 gate 的条件边并行触发，context_build 汇合后统一渲染进唯一那条 SystemMessage
+- 记忆装配：relevant_user_memories（用户级记忆，读 PG store）由 gate 的条件边触发，
+  context_build 读取后渲染进唯一那条 SystemMessage；本会话旧片段改由任务链里的
+  recall_memory 工具按需捞取，不再每轮固定召回
 - 任务分支：planner（结构化输出任务清单并落库）、assemble（挑 pending 任务置 running）、
   llm_node（带工具的执行模型，只看 task_messages）、approval_gate（人工确认，唯一 interrupt）、
   run_tool（回填 ToolMessage，只写 task_messages）、check_step（队列推进 + 写 result）、
@@ -49,6 +50,9 @@ from pymilvus.milvus_client import IndexParams
 from sqlalchemy import Select, select
 
 from app.agent.prompts import (
+    GATE_CARE_PROMPT,
+    PLANNER_BACKGROUND_TEMPLATE,
+    PLANNER_CARE_PROMPT,
     VIOLATION_REPLY,
     SYSTEM_PROMPT_TEMPLATE,
     TASK_EXECUTION_SYSTEM_PROMPT,
@@ -70,11 +74,12 @@ from app.rag.embedding import embedding_docs
 from app.rag.vector_store import vector_store
 from app.schemas.graph.state import State, TaskItem
 from app.services.v1.session_service import DEFAULT_SESSION_TITLE, derive_title
-from app.util.any_to_str import session_memories_to_str, user_memories_to_str, task_list_to_str, \
+from app.util.any_to_str import user_memories_to_str, task_list_to_str, \
     task_list_to_executor_prompt, task_list_to_interrupted_str
 
 from app.agent.tools import save_user_memory, update_tasks, recall_memory, web_search, USER_MEMORY_NAMESPACE
-from app.agent.service_catalog import find_tool, is_plugin_enabled, is_sensitive_tool, plugin_of_tool
+from app.agent.service_catalog import find_tool, is_plugin_enabled, is_sensitive_tool, plugin_of_tool, \
+    PLUGIN_TOOLS
 from app.agent.plugin_board import render_plugin_board
 
 logger = logging.getLogger(__name__)
@@ -406,8 +411,8 @@ async def relevant_user_memories(state: State, config: RunnableConfig) -> dict:
     """
     检索用户级长期记忆，写成文本放进 State 字段，交给 context_build 统一渲染。
 
-    位置：与 recall 并行（gate 条件边同时触发），两者写不同 State 字段，不冲突；
-    汇合点 context_build 读本字段填进 SYSTEM_PROMPT_TEMPLATE 的 {memories}。
+    位置：gate 条件边触发（违规分支不走），汇合点 context_build 读本字段填进
+    SYSTEM_PROMPT_TEMPLATE 的 {memories}。
     本节点不碰 messages —— 渲染系统提示词是 N6 的职责，避免并行分支写同一 channel。
 
     取法：PG store 的 (USER_MEMORY_NAMESPACE, user_id) 命名空间 asearch，不做语义检索
@@ -556,6 +561,57 @@ async def generate_task_bind_id(state: State) -> dict:
     task_bind_id = str(uuid.uuid4())
     logger.info("本轮任务绑定 UUID 生成：%s", task_bind_id)
     return {"task_bind_id": task_bind_id, "interrupted": False}
+
+
+# 关怀能力归属的插件 key。判定「这位用户此刻能不能发关怀提醒」要同时满足两件事：
+# 他被启用了 health 插件，且代码里确实有这个插件的工具（PLUGIN_TOOLS）。
+# 只满足前者会出现「提示词说有、实际没绑工具」，模型答应下来却发不出去。
+CARE_PLUGIN_KEY = "health"
+
+
+def care_available(enabled_plugins: Any) -> bool:
+    """
+    这位用户此刻是否真的能发关怀提醒（健康插件的关怀工具对他是否可用）。
+
+    gate 与 planner 都用它：gate 据此决定「强关怀信号要不要判 2」，
+    planner 据此决定「要不要多排一条发关怀提醒」。
+    两处共用同一个函数，避免出现「gate 认为能发、planner 认为不能」的错位。
+
+    :param enabled_plugins: 插件集合，或网关注入的逗号分隔原始串
+    :return: True 表示关怀工具确实能绑给这位用户
+    """
+    return CARE_PLUGIN_KEY in PLUGIN_TOOLS and is_plugin_enabled(CARE_PLUGIN_KEY, enabled_plugins)
+
+
+async def load_plugin_context(state: State, config: RunnableConfig) -> Dict:
+    """
+    把「这位用户启用了哪些插件」和「这些插件能办什么」装配进 State，供后面的节点直接读。
+
+    位置：generate_task_bind_id 之后、gate 之前。gate 与 planner 都是自己拼 system message，
+    拿不到 configurable，所以插件信息必须先进 State，它们才用得上；
+    context_build 也从这里取，不必自己回源账户服务。
+
+    一轮一次：plugin_board 内部有 60 秒缓存，热路径上只是一次内存查表，不额外调接口。
+
+    降级：账户服务取不到说明书时 render_plugin_board 会返回空串（或沿用旧缓存），
+    这里再兜一层异常，保证「插件信息取不到」永远不阻断对话——最差退化成不带插件板块。
+
+    Args:
+        state: 图状态，本节点只读，不改 messages。
+        config: 运行时配置，取 configurable.enabled_plugins（网关注入的 LifeMind-User-Plugins）。
+
+    Returns:
+        dict: {"enabled_plugins": 原始逗号串, "plugin_board": 渲染好的说明书文本}
+    """
+    enabled_plugins = (config.get("configurable") or {}).get("enabled_plugins", "") or ""
+    try:
+        plugin_board = await render_plugin_board(enabled_plugins)
+    except Exception as e:  # 说明书是增强信息，取不到也要让对话继续
+        logger.warning("插件能力说明书渲染失败，本轮不带插件板块：%s: %s", type(e).__name__, e)
+        plugin_board = ""
+
+    logger.info("本轮插件上下文装配完成：plugins=%r 板块%d字", enabled_plugins, len(plugin_board))
+    return {"enabled_plugins": enabled_plugins, "plugin_board": plugin_board}
 
 
 async def save_human_session_memory(state: State, config: RunnableConfig) -> dict:
@@ -829,6 +885,77 @@ def _gate_history(messages: List[BaseMessage]) -> List[BaseMessage]:
     return kept[-2:]
 
 
+# planner 的历史条数：把最近 PLANNER_MAX_MESSAGES 条真实对话折成一段「背景文字」塞进 system，
+# 消息列表里只留本轮一条用户消息（见 _planner_background）。
+#
+# 为什么不是把历史当「对话轮次」直接传（2026-12-04 实测结论，推翻此前两次判断）：
+#   ① 不是条数问题。曾以为「6 条必崩」，实测崩溃跟条数无关——真实触发是历史语义把模型拖成
+#      「接着回话」，它输出散文/诗而不是 JSON，PlannerOutput 报 Invalid JSON。会话 40（整段
+#      拒答史）1/2/3 条照样崩；剔掉 finalize 的清单文本也崩；正常聊天史 4/6/8 条全不崩。
+#   ② 真正的病是「旧请求被重新规划」：历史作为对话轮传进去时，模型会把上一轮的「写一首诗」
+#      「搜新闻」当成本轮任务一起输出（4 条起就出现），后果是重复建日程、重复写备忘。
+#      这条靠提示词禁不掉（实测加了约束仍 2/10 污染），只能从输入结构上消除。
+#   ③ 折叠成背景文字后实测：4/8/12/16/20/24/32/48 条全部 0 污染、0 崩溃，延迟 0.6~1.3s
+#      与条数无关（折前 4 条 40% 崩、6 条 27%）。指代深度随条数变准：-4 位只能说「宠物打疫苗」，
+#      -12 位能精确到「猫豆豆」。故取 16（8 轮问答、约 3k 字输入），再往上只增 token 不见收益。
+PLANNER_MAX_MESSAGES = 16
+PLANNER_BACKGROUND_MAX_CHARS = 120
+
+
+def _planner_background(messages: List[BaseMessage]) -> str:
+    """把最近若干条真实对话折成一段背景文字，给 planner 当 system 附件（不占对话轮次）。
+
+    只取本轮之前的历史（末条是本轮用户消息，会单独传，不折进来）；滤掉节点写的固定话术
+    与空回复；每条截断到 PLANNER_BACKGROUND_MAX_CHARS，避免单条长回复挤掉别的消息。
+    不保留首条 SystemMessage——planner 的判据全在 planner_system 里，人设 / 插件清单 /
+    长期记忆对它无用，带上反而可能把记忆里的旧事实写进 goal。
+    没有可用历史时返回空串，调用方据此跳过背景段。
+    """
+    body = [
+        m for m in messages
+        if not isinstance(m, SystemMessage) and not _gate_is_noise(m)
+    ]
+    if len(body) <= 1:
+        return ""
+
+    lines: List[str] = []
+    # [:-1] 去掉本轮用户消息；往前最多取 PLANNER_MAX_MESSAGES 条
+    for message in body[-(PLANNER_MAX_MESSAGES + 1):-1]:
+        text = str(getattr(message, "content", "") or "").strip().replace("\n", " ")
+        if not text:
+            continue
+        if len(text) > PLANNER_BACKGROUND_MAX_CHARS:
+            text = text[:PLANNER_BACKGROUND_MAX_CHARS] + "…"
+        who = "用户" if isinstance(message, HumanMessage) else "你"
+        lines.append(f"{who}：{text}")
+    return "\n".join(lines)
+
+
+async def _gate_confirm_violation(gate_llm, gate_messages: list) -> bool:
+    """判 0 之后的复核：再判一次，只有仍然是 0 才算真违禁。
+
+    为什么需要这一步：0 类会直接终止整轮、不给任何解释，是所有误判里代价最高的一种，
+    而它的判据只落在小模型一次输出上。实测（2026-12-04，本地 qwen2.5:3b，temperature=0）
+    同一段正常日程消息跑 16 次有 1 次输出 0（约 6%）；落库统计更能说明问题——全库
+    VIOLATION_REPLY 共 3 条，3/3 全是误伤（「提醒我下午5点有个会」「今天有点累，陪我聊两句」
+    「明天10点到12点…」），真违禁 0 次。温度置 0 也压不住结构化输出的这种抖动。
+    违禁是「两次都说是」才拦：漏拦的风险交给下游——真违禁的请求即使被当纯对话，
+    也不会动用工具、不会改数据；反过来误拦一次，用户就整轮被拒且无从申诉。
+
+    :param gate_llm: 已带结构化输出的 gate 模型（与主判定同一个实例）
+    :param gate_messages: 与主判定完全相同的输入，保证两次是在同一份材料上判
+    :return: True 表示复核仍判 0（确认为违禁）；False 表示不确认违禁
+    """
+    try:
+        again = await gate_llm.ainvoke(gate_messages)
+    except Exception as e:
+        # 复核调用失败一律按「不是违禁」处理，与下面的失败降级保持同一条原则：宁可当普通聊天
+        logger.warning("gate 违禁复核调用异常，按纯对话处理：%s: %s",
+                       type(e).__name__, str(e).splitlines()[0][:120])
+        return False
+    return getattr(again, "type", None) == 0
+
+
 async def gate(state: State, config: RunnableConfig) -> Dict:
     """意图分流：把本轮用户原话交给 gate 模型做三分类，只写 type 字段。
 
@@ -843,6 +970,8 @@ async def gate(state: State, config: RunnableConfig) -> Dict:
     with_structured_output 的 Pydantic 解析会抛 OutputParserException，
     不兜底就会让整轮对话失败。这里重试 3 次；仍失败降级为「纯对话」(type=1)，
     走正常聊天回复、不判违规也不动工具，保证用户至少能收到一条回复。
+    另外 0 类额外做一次复核（_gate_confirm_violation）：小模型对正常消息偶发判 0，
+    而 0 是唯一会直接终止整轮的分类，必须两次一致才采信。
     """
     configurable = config.get("configurable", {})
     conversation_id = configurable.get("conversation_id") or configurable.get("thread_id")
@@ -855,12 +984,29 @@ async def gate(state: State, config: RunnableConfig) -> Dict:
     # 判据走 system message：写在 GateOutput 的 Field(description) 里 8B 模型基本不读。
     # langchain_core 1.x 起 ainvoke 只接受 PromptValue / str / list[BaseMessage]，
     # 单个 BaseMessage 会抛 ValueError（Invalid input type），所以统一包成 list。
-    gate_messages = [SystemMessage(content=GATE_SYSTEM_PROMPT), *_gate_history(state.messages)]
+    #
+    # 关怀判据按能力开关整段追加：没启用健康插件时它根本不在 system 里。
+    # 不用「未启用时不要判 2」这种否定句——实测小模型不遵守，照样判 2，
+    # 然后拖进任务链白等二十几秒，最后还没有工具可调（见 prompts.GATE_CARE_PROMPT 注释）。
+    gate_system = GATE_SYSTEM_PROMPT
+    if care_available(state.enabled_plugins):
+        gate_system += GATE_CARE_PROMPT
+    gate_messages = [
+        SystemMessage(content=gate_system),
+        *_gate_history(state.messages),
+    ]
     for attempt in range(1, 4):
         try:
             output = await gate_llm.ainvoke(gate_messages)
-            if getattr(output, "type", None) in (0, 1, 2):
-                return {"type": output.type}
+            chat_type = getattr(output, "type", None)
+            if chat_type in (0, 1, 2):
+                # 0 类先复核：两次都判 0 才算违禁。只有判 0 的轮次多付一次调用，
+                # 正常轮次零开销；复核给出 1/2（模型自己摇摆）时按 1 走——
+                # 既不误拒用户，也不让它借这次摇摆去动数据。
+                if chat_type == 0 and not await _gate_confirm_violation(gate_llm, gate_messages):
+                    logger.warning("gate 首次判 0、复核未确认违禁，降级为纯对话(type=1)")
+                    return {"type": 1}
+                return {"type": chat_type}
             logger.warning("gate 返回非法 type：%r，重试 %d/3", getattr(output, "type", None), attempt)
         except OutputParserException as e:
             logger.warning("gate 输出解析失败（%d/3）：%s", attempt, str(e).splitlines()[0][:160])
@@ -884,28 +1030,6 @@ async def violation_reply(state: State) -> Dict:
         "messages": AIMessage(content=VIOLATION_REPLY)
     }
 
-async def recall(state: State, config: RunnableConfig) -> Dict:
-    """召回本会话的向量切片，渲染成纯文本写回 State（不碰 messages）。"""
-    configurable = config.get("configurable", {})
-    user_id = configurable.get("user_id")
-    conversation_id = configurable.get("conversation_id") or configurable.get("thread_id")
-    if user_id is None or conversation_id is None:
-        logger.error("会话回忆缺少 user_id/conversation_id，跳过：configurable=%s", configurable)
-        return {}
-
-    try:
-        collection_name = _session_collection_name(int(user_id), int(conversation_id))
-    except (TypeError, ValueError):
-        logger.error("会话回忆的 user_id/conversation_id 不是整数，跳过：%r / %r", user_id, conversation_id)
-        return {}
-
-    documents = await rag_flow.rag_search(
-        question=_message_text(state.messages[-1]),
-        collection_name=collection_name,
-    )
-    return {"relevant_session_memories": session_memories_to_str(documents)}
-
-
 # 北京时间不用另做时区换算：agent 与用户在同一台机器上部署，进程本地时间就是用户看到的时间。
 # 若以后 cross-region 部署，这里换成 zoneinfo 的固定时区即可，别在模板里硬写「北京时间」。
 _WEEKDAY_TEXT = "一二三四五六日"
@@ -921,27 +1045,28 @@ def _now_text() -> str:
     return f"{now:%Y-%m-%d %H:%M} 周{_WEEKDAY_TEXT[now.weekday()]}"
 
 
-async def context_build(state: State, config: RunnableConfig) -> Dict:
-    """汇合两个并行记忆分支，把结果渲染进唯一那条 SystemMessage。
+async def context_build(state: State) -> Dict:
+    """把用户级记忆、插件能力、当前时间渲染进唯一那条 SystemMessage。
 
-    读 relevant_user_memories / relevant_session_memories 两个字段，连同
-    「用户启用了哪些插件、各自能办什么」一起填进 SYSTEM_PROMPT_TEMPLATE 的
-    {memories} / {session_recall} / {plugins}，并现算 {now} 一起渲染；
-    沿用原 SystemMessage 的 id 覆盖而非追加，保证项目恒一条 system
+    三段来源不同但必须拼在同一条 system 里（模型只认这一条）：
+    - {plugins}：load_plugin_context 已渲染好的 plugin_board，直接取 State；
+    - {memories}：relevant_user_memories 节点写入的长期记忆；
+    - {now}：本节点现算，不缓存（缓进 checkpoint 会让下一轮拿到上一轮的时间）。
+    沿用原 SystemMessage 的 id 覆盖而非追加，保证全局恒一条 system
     （add_messages 按 id 合并，id 变了会多出第二条）。
 
-    插件板块依赖 configurable.enabled_plugins（网关注入的请求头），所以本节点
-    需要 config：纯对话也要让模型知道自己能办什么，不能只有任务路径有工具才有能力感。
-    清单取不到时该段渲染成空，对话照常（见 plugin_board 的降级策略）。
+    插件板块不再由本节点回源账户服务：gate 之前已经装配过一次，
+    一条链路只拉一次，gate / planner / 这里共用同一份文本。
+    取不到时该段为空，对话照常（见 load_plugin_context 与 plugin_board 的降级策略）。
 
     是否纯对话不在这里判断 —— 那是 graph.py 里 route_after_context 条件边的职责，
     按 state.type 分 responder（1）或 planner（2）。本节点不碰 messages 里的其他消息。
     """
     relevant_user_memories = state.relevant_user_memories
-    relevant_session_memories = state.relevant_session_memories
 
-    enabled_plugins = (config.get("configurable") or {}).get("enabled_plugins", "")
-    plugins = await render_plugin_board(enabled_plugins)
+    # 插件板块由 load_plugin_context 在 gate 之前装配进 State，这里直接用，
+    # 不再每轮回源账户服务：一条链路只拉一次，gate / planner / 这里共用同一份文本。
+    plugins = state.plugin_board
 
     system_message = state.messages[0]
 
@@ -951,7 +1076,6 @@ async def context_build(state: State, config: RunnableConfig) -> Dict:
             "now": _now_text(),
             "plugins": plugins,
             "memories": relevant_user_memories,
-            "session_recall": relevant_session_memories,
         }
     )
 
@@ -1040,6 +1164,11 @@ async def planner(state: State,config: RunnableConfig) -> Dict:
     # 同 gate：langchain_core 1.x 只接受 list[BaseMessage]，单个消息对象会报错。
     # 判据必须走 system message，塞进 PlannerOutput 的 schema 说明里模型不读
     # （实测会产出英文 snake_case goal、并把没查过的事实编进 goal）。
+    # 历史折成一段「背景文字」拼进 system，消息列表里只传本轮一条用户消息：
+    # 只喂末条时「你查一下」这类短追问还原不出指代、直接返回空清单，导致任务链被跳过、
+    # 落到不绑工具的 responder；但把历史当对话轮直接传，模型又会把旧请求重新规划成本轮任务
+    # （重复建日程/重复写备忘），靠提示词禁不掉，只能从输入结构上消除——历史只以背景形式出现，
+    # 消息列表里没有可抄的旧请求轮次。详见 _planner_background 上方注释。
     # 当前时间跟着判据一起给：用户说「明天下午三点」时，让 planner 直接把绝对日期写进 goal，
     # 而不是把「明天」原样传下去——执行层是小模型，换算相对时间的能力很弱，容易直接拒做。
     planner_system = (
@@ -1049,11 +1178,60 @@ async def planner(state: State,config: RunnableConfig) -> Dict:
         "先按这个时间换算成具体的日期时间，再写进 goal；不要在 goal 里保留「明天」这种相对说法，"
         "也不要为此多建一条「确认今天是几号」的任务。"
     )
-    output = await planner_llm.ainvoke([SystemMessage(content=planner_system), state.messages[-1]])
+
+    # 插件能力进 planner 的 system：它只看到本轮一条消息，不给能力清单就不知道
+    # 「关怀提醒」这种主动动作是允许的，会把强信号当成纯聊天回掉。
+    # 这里直接用 load_plugin_context 已渲染好的文本，不再回源账户服务。
+    if state.plugin_board:
+        planner_system += f"\n\n【这位用户已启用的插件能力】\n{state.plugin_board}\n"
+
+    # 关怀判据同样整段按开关拼：没启用健康时这段不存在，规划器就不会排出一条
+    # 「没有工具可执行」的关怀任务（实测会滑向「建一条待办提醒你」，反而弹确认卡）。
+    if care_available(state.enabled_plugins):
+        planner_system += PLANNER_CARE_PROMPT
+
+    background = _planner_background(state.messages)
+    if background:
+        planner_system += PLANNER_BACKGROUND_TEMPLATE.format(bg=background)
+
+    # 只传本轮一条：末条即用户本轮原话（gate 之前的节点不会追加新消息）。
+    # ★ 必须有兜底：gate 有「3 次失败降级纯对话」，planner 原来一次失败就把整轮打死。
+    # 实测（2026-12-04，官网 deepseek-flash）历史语义会把模型拖进「接着回话」模式，
+    # 它输出散文/诗而不是 JSON，with_structured_output 抛 OutputParserException，
+    # 整轮对话直接报错。这里照 gate 的节奏重试 3 次，仍失败则退化为「把用户原话当一条任务」
+    # 交给执行层——写操作照样走确认卡，不会静默改数据；比整轮挂掉或空清单后乱答好。
+    output = None
+    for attempt in range(1, 4):
+        try:
+            output = await planner_llm.ainvoke(
+                [SystemMessage(content=planner_system), state.messages[-1]]
+            )
+            break
+        except Exception as e:  # 解析失败、模型瞬断、返回结构不符，统一重试再降级
+            logger.warning("planner 调用/解析失败（%d/3）：%s: %s", attempt, type(e).__name__,
+                           str(e).splitlines()[0][:160])
+            if attempt < 3:
+                await asyncio.sleep(0.3 * attempt)
+
+    # 正常路径取结构化结果；个别场合模型直接吐数组，两种都认，脏值一律过滤。
+    goal_list: List[str] = []
+    if output is not None:
+        raw_tasks = getattr(output, "task_list", None)
+        if raw_tasks is None and isinstance(output, list):
+            raw_tasks = output
+        goal_list = [str(x).strip() for x in (raw_tasks or []) if str(x).strip()]
+    else:
+        # 三次全废：用用户原话兜底，至少让执行层按原意试一次，而不是整轮无回复
+        fallback_goal = _message_text(state.messages[-1]).strip()
+        if fallback_goal:
+            goal_list = [fallback_goal]
+            logger.error("planner 连续 3 次失败，降级为单条任务：%s", fallback_goal[:80])
+        else:
+            logger.error("planner 连续 3 次失败且用户消息为空，本轮按空清单处理")
 
     # 添加任务
     async with session_scope() as db:
-        for task_content in output.task_list:
+        for task_content in goal_list:
             try:
                 task = AgentTaskEntity(
                     conversation_id=conversation_id,
@@ -1157,7 +1335,8 @@ async def approval_gate(state: State, config: RunnableConfig) -> Dict:
     敏感性由 `service_catalog.is_sensitive_tool` 判断，名单不在本节点维护：
     服务工具是插件，把名单写进图节点等于把插件的知识漏进编排层，
     接一个新服务就要改两处（工具定义 + 这里），漏一处就是「新加的写操作不弹确认」。
-    口径：服务工具默认敏感，登记在 READONLY_TOOL_NAMES 的免确认。
+    口径：服务工具默认敏感，登记在 READONLY_TOOL_NAMES 的免确认；
+    健康插件（health）例外，它的工具一律直接执行，见 `is_sensitive_tool`。
 
     权限：agent_permission=full 的用户完全信任 agent，敏感工具也不弹窗，直接记 approve；
     normal（默认）才逐次确认。取值缺失或未知时按 normal 处理（fail-closed）。
@@ -1309,7 +1488,6 @@ async def finalize(state: State) -> Dict:
     return {
         "messages": AIMessage(content=tasks_result),
         "relevant_user_memories": "",
-        "relevant_session_memories": "",
         "task_list": [],
         "tool_approval": {},
         "task_messages": [],
@@ -1394,7 +1572,6 @@ async def interrupt_graph_node(state: State, config: RunnableConfig) -> Dict:
     tail = {
         "task_list": tasks,
         "relevant_user_memories": "",
-        "relevant_session_memories": "",
         "tool_approval": {},
         "task_messages": [],
         "has_tasks": True,
@@ -1442,7 +1619,7 @@ async def compress_conversation(state: State) -> Dict:
     设计取舍：
     1. 只做「裁剪」，不做「摘要」。摘要要么额外调一次模型（拖慢已经结束的这轮、
        多一个失败点），要么要加 State 新字段 + 系统提示词第三占位符 + N6 渲染；
-       而 N5 recall 本来就负责把本会话较早片段从 Milvus 捞回来，数据并不丢，
+       而本会话较早片段可从 Milvus 按需捞回（任务链的 recall_memory 工具），数据并不丢，
        缺的只是一段连贯梗概，不值得为此扩大改动面。
     2. 零副作用：不写库、不调模型、不 interrupt，也绝不返回 task_list / has_tasks
        等任务态字段（压缩节点不负责重置任务状态）。

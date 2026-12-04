@@ -11,6 +11,9 @@ service_tools/
 │   ├── series.py    重复计划
 │   ├── memo.py      备忘录
 │   └── common.py    上面四个共用：身份解析、格式化、请求体组装
+├── health/          健康插件（plugin_key = health）
+│   ├── care.py      发一条关怀提醒（唯一一个主动打断用户的通知）
+│   └── common.py    身份解析
 └── （下一个插件在这里新建同名子包）
 ```
 
@@ -31,6 +34,9 @@ from typing import Dict, FrozenSet, Tuple
 
 from langchain_core.tools import BaseTool
 
+from .health import HEALTH_TOOLS
+from .health import READONLY_TOOL_NAMES as HEALTH_READONLY_TOOL_NAMES
+from .health import health_send_care_notice
 from .schedule import READONLY_TOOL_NAMES as SCHEDULE_READONLY_TOOL_NAMES
 from .schedule import SCHEDULE_TOOLS
 from .schedule import (
@@ -60,16 +66,21 @@ from .schedule import (
 # 插件 key → 该插件的全部工具。service_catalog 用它把用户启用的插件映射成工具集。
 PLUGIN_TOOLS: Dict[str, Tuple[BaseTool, ...]] = {
     "schedule": SCHEDULE_TOOLS,
+    "health": HEALTH_TOOLS,
 }
 
 # 只读工具名（免人工确认）。判断「要不要确认」只看工具名，调用方不必先知道它属于哪个插件，
 # 所以这里取各插件只读名单的并集；新增插件时把它的只读集合也并进来。
-READONLY_TOOL_NAMES: FrozenSet[str] = SCHEDULE_READONLY_TOOL_NAMES
+READONLY_TOOL_NAMES: FrozenSet[str] = (
+        SCHEDULE_READONLY_TOOL_NAMES | HEALTH_READONLY_TOOL_NAMES
+)
 
 __all__ = [
     "PLUGIN_TOOLS",
     "READONLY_TOOL_NAMES",
     "SCHEDULE_TOOLS",
+    "HEALTH_TOOLS",
+    "health_send_care_notice",
     "schedule_create_item",
     "schedule_update_item",
     "schedule_complete_item",

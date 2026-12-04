@@ -76,9 +76,8 @@ def session_memories_to_str(documents: list[Document] | None) -> str:
     把「会话记忆集合」召回的片段拼成一段可直接注入提示词的纯文本。
 
     专用工具，不是通用的 List[Document] 转换器。唯一数据源是 Milvus 会话记忆集合
-    （life_mind_session_memory_{user_id}_{conversation_id}），唯一调用方是 recall 节点，
-    结果写进 State.relevant_session_memories，最终填 SYSTEM_PROMPT_TEMPLATE 的
-    {session_recall}。以下几类结果都不要往这里传：
+    （life_mind_session_memory_{user_id}_{conversation_id}），唯一调用方是 recall_memory 工具，
+    工具把结果作为 ToolMessage 回填进任务链，不再注入系统提示词。以下几类结果都不要往这里传：
 
     - llm_memory_processor 切出来的块：带 metadata，写库必须用原始 Document；
     - embedding_docs 的入参：需要原始 Document 才能生成向量行；
@@ -91,8 +90,8 @@ def session_memories_to_str(documents: list[Document] | None) -> str:
     不让一条脏数据打断整轮对话。
 
     与 user_memories_to_str 的分工：那边处理 PG store 的 SearchItem（用户级长期记忆，
-    带 "## key" 小标题、可用 max_chars 限长），这里处理会话记忆集合的 Document；
-    两者分别对应模板的 {memories} 与 {session_recall}。
+    带 "## key" 小标题、可用 max_chars 限长，注入系统提示词），这里处理会话记忆集合的
+    Document（由回忆工具按需取，不进系统提示词）。
 
     输入契约：可迭代的 Document 集合（list / tuple / generator 均可），元素需有
     page_content: str。类型不符的元素只记 warn 并跳过，不抛异常；全都不合规时返回空串。

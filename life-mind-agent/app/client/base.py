@@ -172,6 +172,7 @@ async def request_json(
         identity: Optional[Identity] = None,
         params: Optional[Dict[str, Any]] = None,
         body: Optional[Dict[str, Any]] = None,
+        extra_headers: Optional[Dict[str, str]] = None,
 ) -> Any:
     """
     发一次请求并返回 `Result.data`。
@@ -184,6 +185,9 @@ async def request_json(
                      传 None 表示这次调用与用户无关（如读全局插件清单），不发身份头
     :param params: 查询参数，None 值会被剔除（避免拼出 `?status=None`）
     :param body: 请求体，按 JSON 发送
+    :param extra_headers: 额外请求头，在身份头之后合并（同名会覆盖身份头）。
+                          用于 /internal/** 这类不吃网关身份、改用共享密钥鉴权的接口：
+                          `X-Internal-Token` 由调用方自己带上，userId 走请求体。
     :return: 下游 `Result.data`，可能为 None
     :raises ServiceError: 连不通、超时、非 2xx、业务码非 200
     """
@@ -191,14 +195,20 @@ async def request_json(
     # None 值剔除：httpx 会把 None 序列化成字符串 "None"，下游收到就是非法值
     clean_params = {k: v for k, v in (params or {}).items() if v is not None} or None
 
+    # 没有身份就不发身份头：three-header 齐全才 401，发空串等于假装有身份。
+    # extra_headers 后合并：内部接口确实不需要身份，但将来要在同一请求上补
+    # 追踪头、灰度标记时不用再改一次签名。
+    headers: Dict[str, str] = build_headers(identity) if identity is not None else {}
+    if extra_headers:
+        headers.update(extra_headers)
+
     try:
         response = await _get_client().request(
             method=method,
             url=url,
             params=clean_params,
             json=body,
-            # 没有身份就不发头：three-header 齐全才 401，发空串等于假装有身份
-            headers=build_headers(identity) if identity is not None else {},
+            headers=headers,
         )
     except httpx.TimeoutException:
         logger.error("%s 调用超时：%s %s", service_name, method, url)

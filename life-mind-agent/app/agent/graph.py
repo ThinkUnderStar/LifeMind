@@ -6,9 +6,10 @@ from langgraph.graph import StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from app.agent.nodes import (llm_node, relevant_user_memories,
-                             save_human_session_memory, save_ai_session_memory, run_tool, gate, violation_reply, recall,
+                             save_human_session_memory, save_ai_session_memory, run_tool, gate, violation_reply,
                              context_build, assemble, planner, approval_gate, check_step, finalize, responder,
-                             compress_conversation, generate_task_bind_id, interrupt_graph_node)
+                             compress_conversation, generate_task_bind_id, interrupt_graph_node,
+                             load_plugin_context)
 from app.db.postgresql.session import get_saver, get_store
 from app.schemas.graph.state import State
 
@@ -27,10 +28,11 @@ def _stop_if_interrupted(state: State) -> bool:
     return state.interrupted
 
 def route_after_gate(state: State) -> List[str] | str:
-    """按 gate 写的 type 分流：违规单走回复节点，正常两路并行取记忆。
+    """按 gate 写的 type 分流：违规单走回复节点，正常走用户级记忆装配。
 
-    返回 list 是刻意的：relevant_user_memories 与 recall 只读各自的库、写不同 State
-    字段，可安全并行；汇合点 context_build 会等两条都完成才执行。
+    本会话的向量回忆已从固定节点改为 recall_memory 工具（任务链按需调用），
+    所以这里只剩 relevant_user_memories 一条：读 PG store、写 relevant_user_memories，
+    汇合点 context_build 等它完成再渲染系统提示词。
     中断时返回 END 截断正常链（见 _stop_if_interrupted）。
     """
     if _stop_if_interrupted(state):
@@ -40,7 +42,7 @@ def route_after_gate(state: State) -> List[str] | str:
     if chat_type == 0:
         return ["violation_reply"]
     else:
-        return ["relevant_user_memories","recall"]
+        return ["relevant_user_memories"]
 
 def route_after_planner(state: State) -> str:
     """planner 之后：中断则 END，否则照原边走 assemble。"""
@@ -117,13 +119,15 @@ graph = StateGraph(State)
 #=======================================================================================================================
 graph.add_node("save_human_session_memory", save_human_session_memory)
 graph.add_node("generate_task_bind_id", generate_task_bind_id)
+# 插件上下文：gate 与 planner 都要按「这位用户有没有某项能力」判断，
+# 但它们自己拼 system message，读不到 configurable，所以先装配进 State 再往下走。
+graph.add_node("load_plugin_context", load_plugin_context)
 graph.add_node("relevant_user_memories", relevant_user_memories)
 graph.add_node("llm_node", llm_node)
 graph.add_node("save_ai_session_memory", save_ai_session_memory)
 graph.add_node("run_tool",run_tool)
 graph.add_node("gate",gate)
 graph.add_node("violation_reply",violation_reply)
-graph.add_node("recall",recall)
 graph.add_node("context_build",context_build)
 graph.add_node("assemble",assemble)
 graph.add_node("planner",planner)
@@ -139,11 +143,11 @@ graph.add_node("interrupt_graph_node",interrupt_graph_node)
 #=======================================================================================================================
 graph.add_edge(START,"save_human_session_memory")
 graph.add_edge("save_human_session_memory","generate_task_bind_id")
-graph.add_edge("generate_task_bind_id","gate")
+graph.add_edge("generate_task_bind_id","load_plugin_context")
+graph.add_edge("load_plugin_context","gate")
 graph.add_conditional_edges("gate",route_after_gate)
 graph.add_edge("violation_reply","save_ai_session_memory")
 graph.add_edge("relevant_user_memories","context_build")
-graph.add_edge("recall","context_build")
 graph.add_conditional_edges("context_build",route_after_context)
 graph.add_conditional_edges("planner",route_after_planner)
 graph.add_edge("assemble","llm_node")

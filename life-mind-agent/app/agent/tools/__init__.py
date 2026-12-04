@@ -8,7 +8,7 @@ Agent 工具包。
 - agent_tools：agent 自身的内置工具（记忆读写、任务清单、联网搜索），
   不属于任何服务插件，所有用户都可用；内部再按 memory / tasks / web 分开；
 - service_tools：组件服务工具，**一个插件一个子包，子包名 = 插件 key**
-  （现在是 `schedule/`，将来 `health/`、`bill/` 同构）；
+  （现在是 `schedule/`、`health/`，将来 `bill/` 同构）；
   各子包自己导出工具集合与只读名单，由子包内的 `PLUGIN_TOOLS` 汇总登记，
   `service_catalog` 只做别名，不再另写一份清单。
   只有用户启用该插件时才会把对应工具绑定给模型。
@@ -27,8 +27,10 @@ from app.agent.tools.agent_tools import (
     web_search,
 )
 from app.agent.tools.service_tools import (
+    HEALTH_TOOLS,
     READONLY_TOOL_NAMES,
     SCHEDULE_TOOLS,
+    health_send_care_notice,
     schedule_batch_complete,
     schedule_batch_delete,
     schedule_cancel_item,
@@ -66,6 +68,9 @@ __all__ = [
     # 日程插件：工具集合与只读名单（service_catalog 直接用这两个登记）
     "SCHEDULE_TOOLS",
     "READONLY_TOOL_NAMES",
+    # 健康插件：工具集合与关怀提醒（plugin_key = health）
+    "HEALTH_TOOLS",
+    "health_send_care_notice",
     "schedule_create_item",
     "schedule_update_item",
     "schedule_complete_item",

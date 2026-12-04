@@ -36,8 +36,6 @@ class State(BaseModel):
     type: int = 0
     # 相关得端用户级记忆
     relevant_user_memories: str = ""
-    # 相关的会话级记忆
-    relevant_session_memories: str = ""
     # 任务列表
     task_list: List[TaskItem] = Field(default_factory=list)
     # 临时任务记忆
@@ -55,6 +53,14 @@ class State(BaseModel):
     # 本轮对话的任务绑定UUID：save_human 之后由 generate_task_bind_id 生成，
     # save_ai 写进 AI 消息、planner 写进任务行，三者共用一个值把任务绑到具体对话
     task_bind_id: Optional[str] = None
+    # 本轮用户已启用的插件（网关注入的原始逗号串），由 load_plugin_context 在 gate 之前写入。
+    # 存进 State 的理由：gate 与 planner 自己拼 system message，拿不到 configurable，
+    # 而「这位用户到底有没有某项能力」会直接改变它们的判断（比如没有健康插件就不该判成任务）。
+    enabled_plugins: str = ""
+    # 插件能力说明书的渲染文本（账户库 plugin_prompt + PLUGIN_TOOLS 交叉校验）。
+    # 由 load_plugin_context 一次渲染后放进 State，context_build / planner 直接取用；
+    # 一轮内只拉一次，且 plugin_board 内部还有 60 秒缓存，正常轮次不产生额外请求。
+    plugin_board: str = ""
     # 本轮是否已被用户中断：三个检查点（gate/planner/llm_node）检测到 Redis 停止信号时置 True，
     # 各条件边据此返回 END 截断正常链，避免 Command 的 goto 与原边并行跑出两条回复。
     # 只在单轮内有效，不跨会话留存（checkpoint 里随本轮结束收口）。
