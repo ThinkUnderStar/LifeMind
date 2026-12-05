@@ -12,8 +12,15 @@ service_tools/
 │   ├── memo.py      备忘录
 │   └── common.py    上面四个共用：身份解析、格式化、请求体组装
 ├── health/          健康插件（plugin_key = health）
+│   ├── record.py    聊天里提到的身体指标静默落一条
+│   ├── records.py   查历史身体状况与情绪日记（只读）
 │   ├── care.py      发一条关怀提醒（唯一一个主动打断用户的通知）
 │   └── common.py    身份解析
+├── bill/            账单插件（plugin_key = bill）
+│   ├── bills.py     正式账单：记一笔、改、红冲、查、统计
+│   ├── pending.py   待确认账单与现金流预演
+│   ├── subscription.py  订阅哨兵：周期扣款的增删改查、取消、跳过本期、到期扫描
+│   └── common.py    身份解析、金额/方向归一化、日期校正、格式化
 └── （下一个插件在这里新建同名子包）
 ```
 
@@ -34,9 +41,41 @@ from typing import Dict, FrozenSet, Tuple
 
 from langchain_core.tools import BaseTool
 
+from .previews import TOOL_PREVIEWS
+
+from .bill import BILL_TOOLS
+from .bill import READONLY_TOOL_NAMES as BILL_READONLY_TOOL_NAMES
+from .bill import (
+    bill_cashflow,
+    bill_create,
+    bill_delete,
+    bill_get,
+    bill_list,
+    bill_pending_cancel,
+    bill_pending_confirm,
+    bill_pending_create,
+    bill_pending_list,
+    bill_pending_update,
+    bill_reverse,
+    bill_stats,
+    bill_subscription_cancel,
+    bill_subscription_create,
+    bill_subscription_delete,
+    bill_subscription_get,
+    bill_subscription_list,
+    bill_subscription_renew,
+    bill_subscription_scan,
+    bill_subscription_update,
+    bill_update,
+)
 from .health import HEALTH_TOOLS
 from .health import READONLY_TOOL_NAMES as HEALTH_READONLY_TOOL_NAMES
-from .health import health_send_care_notice
+from .health import (
+    health_list_emotions,
+    health_list_records,
+    health_save_record,
+    health_send_care_notice,
+)
 from .schedule import READONLY_TOOL_NAMES as SCHEDULE_READONLY_TOOL_NAMES
 from .schedule import SCHEDULE_TOOLS
 from .schedule import (
@@ -67,20 +106,47 @@ from .schedule import (
 PLUGIN_TOOLS: Dict[str, Tuple[BaseTool, ...]] = {
     "schedule": SCHEDULE_TOOLS,
     "health": HEALTH_TOOLS,
+    "bill": BILL_TOOLS,
 }
 
 # 只读工具名（免人工确认）。判断「要不要确认」只看工具名，调用方不必先知道它属于哪个插件，
 # 所以这里取各插件只读名单的并集；新增插件时把它的只读集合也并进来。
 READONLY_TOOL_NAMES: FrozenSet[str] = (
-        SCHEDULE_READONLY_TOOL_NAMES | HEALTH_READONLY_TOOL_NAMES
+        SCHEDULE_READONLY_TOOL_NAMES | HEALTH_READONLY_TOOL_NAMES | BILL_READONLY_TOOL_NAMES
 )
 
 __all__ = [
     "PLUGIN_TOOLS",
+    "TOOL_PREVIEWS",
     "READONLY_TOOL_NAMES",
     "SCHEDULE_TOOLS",
     "HEALTH_TOOLS",
+    "BILL_TOOLS",
+    "health_save_record",
     "health_send_care_notice",
+    "health_list_records",
+    "health_list_emotions",
+    "bill_create",
+    "bill_list",
+    "bill_stats",
+    "bill_update",
+    "bill_reverse",
+    "bill_delete",
+    "bill_get",
+    "bill_pending_create",
+    "bill_pending_list",
+    "bill_pending_update",
+    "bill_pending_confirm",
+    "bill_pending_cancel",
+    "bill_cashflow",
+    "bill_subscription_create",
+    "bill_subscription_update",
+    "bill_subscription_cancel",
+    "bill_subscription_renew",
+    "bill_subscription_list",
+    "bill_subscription_get",
+    "bill_subscription_delete",
+    "bill_subscription_scan",
     "schedule_create_item",
     "schedule_update_item",
     "schedule_complete_item",

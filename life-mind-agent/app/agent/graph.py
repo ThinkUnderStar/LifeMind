@@ -45,10 +45,31 @@ def route_after_gate(state: State) -> List[str] | str:
         return ["relevant_user_memories"]
 
 def route_after_planner(state: State) -> str:
-    """planner 之后：中断则 END，否则照原边走 assemble。"""
+    """planner 之后：中断则 END；没排到任务（type 被改判 1）走 responder，否则进 assemble。
+
+    空清单必须在这里截住。放它进 assemble 的后果：assemble 挑不到 pending 任务会
+    return {}，静态边照样把只剩一条系统消息的 task_messages 交给 llm_node，执行模型
+    在没有任务目标的情况下自己编工具调用（2026-12-05 弹过一张凭空生成的备忘录确认卡）。
+    判据用 type 而不是 task_list 是否为空，和 route_after_context 保持同一个语义。
+    """
     if _stop_if_interrupted(state):
         return END
+    if state.type == 1:
+        return "responder"
     return "assemble"
+
+def route_after_assemble(state: State) -> str:
+    """assemble 之后：装配到任务才进执行模型，否则（清单里的 pending 在库里找不到行）
+
+    走 responder 出对话回复。assemble 找不到任务时 return {}、running_task_id 仍是
+    None，若仍进 llm_node，模型看到的会是上一轮残留的 task_messages，同样是「没有
+    目标却要动手」的场景。
+    """
+    if _stop_if_interrupted(state):
+        return END
+    if state.running_task_id is None:
+        return "responder"
+    return "llm_node"
 
 def route_after_context(state: State) -> str:
     """记忆装配完成后分流：强制纯对话或 type=1 走 responder，其余（2 任务）走 planner。
@@ -150,7 +171,7 @@ graph.add_edge("violation_reply","save_ai_session_memory")
 graph.add_edge("relevant_user_memories","context_build")
 graph.add_conditional_edges("context_build",route_after_context)
 graph.add_conditional_edges("planner",route_after_planner)
-graph.add_edge("assemble","llm_node")
+graph.add_conditional_edges("assemble",route_after_assemble)
 graph.add_conditional_edges("llm_node",route_after_llm)
 graph.add_edge("approval_gate","run_tool")
 graph.add_edge("run_tool","llm_node")

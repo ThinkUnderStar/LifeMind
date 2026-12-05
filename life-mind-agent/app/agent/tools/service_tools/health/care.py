@@ -7,6 +7,7 @@
 链路：本工具 → health `/internal/notify` → MQ → message 服务落库（needPopup=1）
 → 前端 30 秒轮询弹出。本工具只等到「已投递」，不等弹窗。
 """
+import hashlib
 import logging
 from datetime import date
 from typing import Any, Dict, Optional
@@ -76,7 +77,8 @@ async def health_send_care_notice(
     :param title: 一行小标题，≤16 字，写具体的事（「今晚早点睡」），不要写「关怀提醒」
     :param content: 一句话正文，≤60 字，具体、不说教、不夸张，也不承诺做不到的事
     :param level: 0 普通 / 1 重要（默认）/ 2 紧急（自伤念头、连续多日严重失眠）
-    :param dedupe_key: 一般不用填。默认按「用户 + 当天」去重，保证每人每天最多一条
+    :param dedupe_key: 一般不用填。默认按「用户 + 当天」去重；level=2 时按
+                       「用户 + 当天 + 正文摘要」去重，同一天可以有第二条紧急提醒
     """
     identity = _identity(config)
     if identity is None:
@@ -97,8 +99,21 @@ async def health_send_care_notice(
 
     today = date.today().isoformat()
     # 幂等键交给 health 侧拼 `health_` 前缀，最终 eventId = health_care_{uid}_{date}，
-    # 与日程提醒的主键空间不撞车；message 侧按 eventId 去重，同一天重复触发不会弹第二条
-    key = (dedupe_key or "").strip() or f"care_{identity.user_id}_{today}"
+    # 与日程提醒的主键空间不撞车；message 侧按 eventId 去重，重复触发不会弹第二条。
+    #
+    # 但「每人每天一条」这条规则不能套到紧急级别上：实测同一天里 19:18 和 19:35
+    # 两次自伤念头，第二次被当天去重键静默吞掉，工具却回报「已发出」——
+    # 安全链路上最坏的失败就是这种「以为发了、其实没发」。
+    # 折中：紧急级别把标题+正文的摘要并进键里，说了不一样的话就是新的一条，
+    # 重复发同一句话仍然只弹一次。
+    explicit_key = (dedupe_key or "").strip()
+    if explicit_key:
+        key = explicit_key
+    elif level_value >= 2:
+        digest = hashlib.sha1(f"{clean_title}|{clean_content}".encode("utf-8")).hexdigest()[:6]
+        key = f"care_{identity.user_id}_{today}_u{digest}"
+    else:
+        key = f"care_{identity.user_id}_{today}"
 
     body: Dict[str, Any] = {
         "userId": identity.user_id,

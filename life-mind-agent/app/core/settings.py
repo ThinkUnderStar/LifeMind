@@ -91,8 +91,6 @@ class Settings(BaseSettings):
     # 精排相关配置
     RERANKER_MODEL: str = ""
     RERANKER_TOP_N: int = 10
-    # 摘要相关配置
-    EXTRACTOR_MODEL: str = ""
     # 查询变体相关配置
     MULTI_QUERY_MODEL: str = ""
 
@@ -117,6 +115,10 @@ class Settings(BaseSettings):
     # 只用于 /internal/** 这几个接口：它们不吃网关身份头，改成用共享密钥
     # X-Internal-Token 鉴权，userId 由请求体显式给出（见 InternalController 的类注释）。
     HEALTH_SERVICE_URL: str = "http://127.0.0.1:8006/life-mind/health"
+
+    # 账单服务地址（含 context-path）。直连不经网关，原因同日程服务。
+    # 默认值可用；要改地址在 Nacos agent.yaml 配 bill_service_url 覆盖即可。
+    BILL_SERVICE_URL: str = "http://127.0.0.1:8007/life-mind/bill"
 
     # 内部接口共享密钥（健康服务定时任务调 agent 用）。
     # 留空 = 不启用任何内部接口：deps.require_internal_token 会一律拒绝，

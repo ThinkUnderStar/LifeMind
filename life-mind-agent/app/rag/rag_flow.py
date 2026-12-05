@@ -31,7 +31,7 @@ async def rag_search(question: str, collection_name: str) -> List[Document]:
              无一条通过阈值且关闭兜底时返回空列表
 
     Note:
-        不挂 LLMChainExtractor：它给每条命中块各调一次小模型做抽取，
+        不挂抽取器：它给每条命中块各调一次小模型做抽取，
         3B 级模型经常漏句或改写，抽掉的往往正是答案句，代价是 N 次串行调用。
         压缩交给"阈值过滤 + 精排"完成，纯规则、零模型调用。
 

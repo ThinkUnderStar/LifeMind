@@ -78,8 +78,8 @@ from app.util.any_to_str import user_memories_to_str, task_list_to_str, \
     task_list_to_executor_prompt, task_list_to_interrupted_str
 
 from app.agent.tools import save_user_memory, update_tasks, recall_memory, web_search, USER_MEMORY_NAMESPACE
-from app.agent.service_catalog import find_tool, is_plugin_enabled, is_sensitive_tool, plugin_of_tool, \
-    PLUGIN_TOOLS
+from app.agent.service_catalog import describe_tool_target, find_tool, is_plugin_enabled, \
+    is_sensitive_tool, plugin_of_tool, PLUGIN_TOOLS
 from app.agent.plugin_board import render_plugin_board
 
 logger = logging.getLogger(__name__)
@@ -1111,7 +1111,10 @@ async def assemble(state: State) -> Dict:
 
                 if not db_task:
                     logger.error(f"数据库中没有id为${task.id}的任务")
-                    return {}
+                    # 装配不到任务却空手返回，route_after_assemble 只能靠 running_task_id
+                    # 判断「有没有真的装配上」；这里显式清掉，避免残留上一条任务的 id
+                    # 让守卫以为装配成功、把旧目标喂给执行模型。
+                    return {"running_task_id": None, "task_messages": []}
 
                 db_task.status = "running"
                 await db.commit()
@@ -1134,7 +1137,8 @@ async def assemble(state: State) -> Dict:
                 }
 
     logger.warning("任务已全部结束")
-    return {}
+    # 同上：没有 pending 可装配，清掉 running_task_id，让条件边判定为「没装配上」。
+    return {"running_task_id": None, "task_messages": []}
 
 async def planner(state: State,config: RunnableConfig) -> Dict:
     """按用户原话规划任务清单，落库后写进 State 并初始化任务临时记忆。
@@ -1260,6 +1264,20 @@ async def planner(state: State,config: RunnableConfig) -> Dict:
     # [*state.task_messages, ...] 追加，现在文案改成带清单的模板，必须经 helper 渲染成 str。
     system_message = await _render_task_system_message(task_list)
     task_messages = [system_message]
+
+    # 一条任务都没排到：说明这轮不需要任何动作（planner 看过原话后判定无操作可做）。
+    # 此时把 type 改判 1，route_after_planner 直接送 responder 出对话回复。
+    # 不这么做的后果（2026-12-05 真实发生）：图继续走 assemble → llm_node，
+    # 而 assemble 挑不到 pending 任务会 return {}，交给执行模型的 task_messages 里
+    # 只剩一条「你正在执行一条已经规划好的任务」的系统消息、没有任何目标，
+    # 模型就自己编一个工具调用去凑——一封「身份证放在抽屉第二层」的备忘录确认卡
+    # 就这么弹到了用户面前。task_messages 一并清空，不留空清单系统消息。
+    if not task_list:
+        return {
+            "type": 1,
+            "task_list": [],
+            "task_messages": [],
+        }
 
     return {
         "task_list": task_list,
@@ -1398,11 +1416,20 @@ async def approval_gate(state: State, config: RunnableConfig) -> Dict:
         # ==============================================================================
         # 服务插件工具：通用确认。不给 edit —— 改参数是「让模型重做一次」的语义，
         # 和「改一句要记住的话」不是一回事，硬做成 edit 只会让用户以为能直接改库
-        user_choice = interrupt({
+        #
+        # details 是插件按 id 只读回查的几行人话（标题/时间/金额）：
+        # 「删除一条事项 / 条目 143」这种卡片用户没法判断自己批准的是什么，
+        # 把要动的对象摆到参数上面，用户才敢点同意。查不到时为空，卡片退回原样。
+        details = await describe_tool_target(tool_name, tool_args, config)
+        payload = {
             "question": _describe_tool_call(tool_name, tool_args),
             "options": ["approve", "reject"],
             "anchor": anchor,
-        })
+        }
+        if details:
+            payload["details"] = [list(row) for row in details]
+
+        user_choice = interrupt(payload)
 
         if not _same_round(user_choice, anchor):
             logger.warning("确认卡已过期（轮次不符），按拒绝处理：tool=%s args=%s",

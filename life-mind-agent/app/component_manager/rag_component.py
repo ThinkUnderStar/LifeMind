@@ -1,12 +1,11 @@
 """
 RAG 组件族。
 
-按「一份文档从入库到被召回」的顺序，这里有五类可替换的组件：
+按「一份文档从入库到被召回」的顺序，这里有四类可替换的组件：
 1. TextSplitterManager   —— 切块：长文本 → 适合 embedding 的 chunk
 2. CacheEmbeddingManager —— 向量化：文本 → 向量（带本地缓存）
 3. MultiQueryLlmManager  —— 查询改写：一个问题 → 多条不同表述，扩大召回面
 4. RerankManager         —— 重排：给候选文档重新打分，把最相关的排到最前
-5. ExtractorManager      —— 抽取：只留下真正回答问题的句子，压掉无关 token
 
 统一机制：懒加载 + 签名缓存。签名取自各自影响实例行为的配置项，
 配置被 Nacos 热更新后签名变化，下次获取自动重建实例；签名不变则复用。
@@ -19,7 +18,7 @@ from typing import Dict, Sequence
 from langchain_core.documents import Document
 from langchain_core.documents.compressor import BaseDocumentCompressor
 from langchain_classic.embeddings import CacheBackedEmbeddings
-from langchain_classic.retrievers.document_compressors import CrossEncoderReranker, LLMChainExtractor
+from langchain_classic.retrievers.document_compressors import CrossEncoderReranker
 from langchain_classic.storage import LocalFileStore
 from langchain_community.cross_encoders import HuggingFaceCrossEncoder
 from langchain_ollama import OllamaEmbeddings, ChatOllama
@@ -205,45 +204,6 @@ class RerankManager:
 
             # 整体替换而非新增，缓存只留当前配置一份
             cls._cache = {sig: reranker}
-
-        return cls._cache[sig]
-
-
-class ExtractorManager:
-    """
-    文档压缩器管理器（抽取式）。
-
-    重排只负责排序、不删内容；真正压 token 的是这一步——
-    逐条判断"这段里有没有回答问题的句子"：没有就整段丢弃，
-    有就只把相关句子摘出来。因此它是最后一环，放在重排之后。
-    """
-
-    # 缓存：{ 抽取模型名: 抽取器实例 }
-    _cache: Dict[str, LLMChainExtractor] = {}
-
-    @classmethod
-    def get_extractor(cls) -> LLMChainExtractor:
-        """
-        获取当前配置对应的抽取器。
-
-        签名只有模型名，因为唯一影响实例行为的配置就是它。
-
-        Returns:
-            LLMChainExtractor: 内部持有一个 Ollama chat 模型。
-        """
-        sig = settings.EXTRACTOR_MODEL
-
-        if sig not in cls._cache:
-            extractor = LLMChainExtractor.from_llm(
-                llm=ChatOllama(
-                    model=settings.EXTRACTOR_MODEL,
-                    # 抽取是"照原文摘句"，不需要发挥，温度压到 0.1
-                    temperature=0.1
-                )
-            )
-
-            # 整体替换而非新增，缓存只留当前配置一份
-            cls._cache = {sig: extractor}
 
         return cls._cache[sig]
 

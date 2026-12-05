@@ -22,13 +22,17 @@
 注意：本模块不 import 任何 agent 内部模块，只 import 工具对象本身，
 避免与 `agent_component` / `nodes` 形成 import 环。
 """
+import asyncio
+import logging
 import re
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from langchain_core.tools import BaseTool
 
 from app.agent.tools import recall_memory, save_user_memory, update_tasks, web_search
-from app.agent.tools.service_tools import PLUGIN_TOOLS, READONLY_TOOL_NAMES
+from app.agent.tools.service_tools import PLUGIN_TOOLS, READONLY_TOOL_NAMES, TOOL_PREVIEWS
+
+logger = logging.getLogger(__name__)
 
 # 内置工具：agent 自己的能力，不属于任何插件，所有用户都可用。
 # 它们不会出现在前端「插件服务卡」里，命令与工具名保持无前缀。
@@ -87,8 +91,17 @@ _TOOL_INDEX: Dict[str, BaseTool] = {
 
 # 各服务面板的视图名。前端按 (plugin, view) 路由到自己的子页面，
 # 后端不关心页面怎么画，只保证这个枚举稳定。新增视图必须前后端同时加。
+#
+# 取值必须与前端 `core/plugin-registry.ts` 的 manifest.views 对得上：
+# 那边每个插件列了一组 key，这边登记的 view 必须落在其中，否则
+# `resolveTab` 会静默回落到默认分段——工具执行完打开的是错的页。
 SERVICE_UI_VIEWS: Dict[str, Tuple[str, ...]] = {
+    # schedule 的 view 是「日程面板的哪个分段」，day/week 都落到月历
     "schedule": ("list", "week", "detail", "memo", "stats", "reminder"),
+    # 账单三个模块；stats / cashflow 是账单模块里的子视图，由前端 params.section 再分
+    "bill": ("ledger", "stats", "cashflow", "subscription", "pending"),
+    # 健康两个日历模式
+    "health": ("record", "emotion"),
 }
 
 # 工具 → 执行时前端该展示什么。
@@ -96,11 +109,13 @@ SERVICE_UI_VIEWS: Dict[str, Tuple[str, ...]] = {
 # 字段含义：
 # - label：动作名，给前端显示「正在创建事项」这类文案，比工具名短且是中文；
 # - view：该打开哪个视图（取值必须在 SERVICE_UI_VIEWS 里）；
+# - section：可选，插件内部的子分段。账单的统计与预演都落在 ledger 分段里，
+#          只靠 view 分不开，靠它告诉面板「进来就切到统计/预演」；
 # - date：按顺序在这些参数名里找第一个非空的，截取日期部分（前 10 字符）作为
 #         `params.date`，让面板直接定位到那一天；不填表示这个工具没有日期概念；
 # - id：取这个参数的整数作为 `params.id`，让详情面板知道该显示哪一条。
 #
-# 只取 date 和 id 两类，不把工具入参原样透传：入参里可能有 title、content
+# 只取 date、id、section 三类，不把工具入参原样透传：入参里可能有 title、content
 # 这类用户原文，前端不需要，透传等于把对话内容多复制一份到事件流里。
 _TOOL_UI: Dict[str, Dict[str, Any]] = {
     "schedule_create_item": {"label": "创建事项", "view": "week", "date": ("start_time", "due_time", "end_time")},
@@ -124,6 +139,37 @@ _TOOL_UI: Dict[str, Dict[str, Any]] = {
     "schedule_memo_delete": {"label": "删除备忘", "view": "memo"},
     "schedule_memo_get": {"label": "查看备忘", "view": "memo", "id": "memo_id"},
     "schedule_memo_list": {"label": "查看备忘列表", "view": "memo"},
+
+    # ---------------- 账单 ----------------
+    "bill_create": {"label": "记一笔", "view": "ledger", "section": "list", "date": ("bill_date",)},
+    "bill_update": {"label": "修改账单", "view": "ledger", "section": "list", "id": "id"},
+    "bill_reverse": {"label": "红冲账单", "view": "ledger", "section": "list", "id": "id"},
+    "bill_delete": {"label": "删除账单", "view": "ledger", "section": "list"},
+    "bill_get": {"label": "查看账单", "view": "ledger", "section": "list", "id": "bill_id"},
+    "bill_list": {"label": "查看账目", "view": "ledger", "section": "list", "date": ("start_date",)},
+    "bill_stats": {"label": "查看收支统计", "view": "stats", "section": "stats", "date": ("start_date",)},
+    "bill_cashflow": {"label": "查看现金流预演", "view": "cashflow", "section": "flow"},
+    "bill_pending_create": {"label": "记待确认账", "view": "pending", "date": ("expected_date",)},
+    "bill_pending_update": {"label": "修改待确认账", "view": "pending", "id": "pending_id"},
+    "bill_pending_confirm": {"label": "确认待确认账", "view": "pending", "id": "pending_id"},
+    "bill_pending_cancel": {"label": "取消待确认账", "view": "pending", "id": "pending_id"},
+    "bill_pending_list": {"label": "查看待确认账", "view": "pending"},
+    "bill_subscription_create": {"label": "记录订阅", "view": "subscription", "date": ("next_charge_date",)},
+    "bill_subscription_update": {"label": "修改订阅", "view": "subscription", "id": "subscription_id"},
+    "bill_subscription_cancel": {"label": "取消订阅", "view": "subscription", "id": "subscription_id"},
+    "bill_subscription_renew": {"label": "跳过本期扣款", "view": "subscription", "id": "subscription_id"},
+    "bill_subscription_delete": {"label": "删除订阅", "view": "subscription", "id": "subscription_id"},
+    "bill_subscription_get": {"label": "查看订阅", "view": "subscription", "id": "subscription_id"},
+    "bill_subscription_list": {"label": "查看订阅清单", "view": "subscription"},
+    "bill_subscription_scan": {"label": "扫描订阅到期", "view": "subscription"},
+
+    # ---------------- 健康 ----------------
+    # 查询类优先取 end_date：区间查询的右端通常就是「今天」，
+    # 取 start_date 会把日历翻到 30 天前，用户看到的是一天空白
+    "health_save_record": {"label": "记录身体指标", "view": "record", "date": ("record_date",)},
+    "health_list_records": {"label": "查看身体状况", "view": "record", "date": ("end_date", "start_date")},
+    "health_list_emotions": {"label": "查看情绪日记", "view": "emotion", "date": ("end_date", "start_date")},
+    # care 会弹纸片通知，不该顺手把工作区切到健康页打断用户当前在看的东西
 }
 
 
@@ -386,7 +432,7 @@ def ui_panel_of(
     只在工具**开始执行**时调用一次：这时参数已知，可以定位到具体日期或具体那条数据；
     结束时参数拿不到，调用方用 `tool_label` 补文案即可。
 
-    返回的 `params` 只含 date 和 id 两类，不放工具原始入参——入参里有用户的
+    返回的 `params` 只含 date、id、section 三类，不放工具原始入参——入参里有用户的
     原话（标题、正文），前端用不上，透传等于把对话内容多抄一份到事件流。
 
     Args:
@@ -403,6 +449,12 @@ def ui_panel_of(
 
     args = tool_args or {}
     params: Dict[str, Any] = {}
+
+    # 插件内部的子分段（账单的统计/预演共用 ledger 视图，靠它再分一层）。
+    # 取自登记表而不是入参：这是「这个工具该看哪一屏」，不是模型能决定的东西。
+    section = rule.get("section")
+    if section:
+        params["section"] = section
 
     for field in rule.get("date") or ():
         raw = args.get(field)
@@ -426,3 +478,78 @@ def ui_panel_of(
         "label": rule["label"],
         "params": params,
     }
+
+
+# 回查超时。确认卡是同步等着的：服务慢的时候宁可少几行信息，
+# 也不能让用户对着一张空白卡片干等——那比看不到详情更糟。
+PREVIEW_TIMEOUT_SECONDS = 3.0
+# 卡片上最多摆几行：再多用户不会看，只会直接点同意
+PREVIEW_MAX_ROWS = 6
+# 单个值最长多少字，与前端事实表的宽度匹配
+PREVIEW_MAX_VALUE_CHARS = 60
+
+
+async def describe_tool_target(
+        tool_name: str,
+        tool_args: Optional[Dict[str, Any]],
+        config: Optional[Dict[str, Any]] = None,
+) -> List[Tuple[str, str]]:
+    """
+    给确认卡补上「要动的是哪一条」。
+
+    敏感工具的人工确认只有一个信息源：模型给出的入参。而写工具入参常常只有一个 id
+    （`{"item_id": 143}`），卡片上就变成一行「条目 143」——用户看不出自己批准的是
+    明天下午的评审还是去年那条备忘，只能盲点同意。
+
+    这里按工具名找插件自己写好的只读回查，拿 id 换几行人话（标题、时间、金额）。
+
+    设计上的三条底线：
+    1. **永不抛异常**：查不到、超时、服务挂了都返回空列表，卡片退回只显示原始参数；
+    2. **有超时**：确认卡在同步等，服务慢不能拖住确认流程；
+    3. **只读**：回查函数只调 GET，不碰任何写接口，重复调用无副作用。
+
+    Args:
+        tool_name: 工具名，未登记回查的返回空列表
+        tool_args: 模型给的参数
+        config: 运行时配置，回查函数要从里面取用户身份
+
+    Returns:
+        List[Tuple[str, str]]: [(标签, 值), ...]；没有可展示信息时是空列表
+    """
+    preview = TOOL_PREVIEWS.get(tool_name)
+    if preview is None:
+        return []
+
+    try:
+        rows = await asyncio.wait_for(
+            preview(config or {}, tool_name, tool_args or {}),
+            timeout=PREVIEW_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("确认卡回查超时（%ss），只显示原始参数：tool=%s",
+                       PREVIEW_TIMEOUT_SECONDS, tool_name)
+        return []
+    except Exception:  # noqa: BLE001 - 回查只是装饰，任何失败都不该挡住确认
+        logger.warning("确认卡回查失败，只显示原始参数：tool=%s", tool_name, exc_info=True)
+        return []
+
+    if not isinstance(rows, list):
+        return []
+
+    cleaned: List[Tuple[str, str]] = []
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) != 2:
+            continue
+        label, value = row
+        if label is None or value is None:
+            continue
+        label_text = str(label).strip()[:PREVIEW_MAX_VALUE_CHARS]
+        value_text = str(value).strip()
+        if not label_text or not value_text:
+            continue
+        if len(value_text) > PREVIEW_MAX_VALUE_CHARS:
+            value_text = value_text[:PREVIEW_MAX_VALUE_CHARS] + "…"
+        cleaned.append((label_text, value_text))
+        if len(cleaned) >= PREVIEW_MAX_ROWS:
+            break
+    return cleaned
