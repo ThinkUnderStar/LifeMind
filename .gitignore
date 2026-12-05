@@ -76,6 +76,9 @@ logs/
 .runlogs/
 # 临时构建 + 截图，用于没有 dev server 时验页面效果，验证完即弃
 .tmp_shot/
+# esbuild 在系统 Temp 不可写时的兜底目录（TMPDIR 指到这里），
+# 同目录还会落一些一次性验证脚本与配置备份，都不进版本库
+.tmpbuild/
 *.tmp
 *.bak
 *.orig
