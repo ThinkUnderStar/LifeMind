@@ -8,7 +8,7 @@
  * 是这类界面最烦人的一处。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
-import { loadOlder, rewrite, send, setAgentPermission, setChatMode, state, stop, toast, toggleWebSearch } from '../core/store'
+import { loadOlder, rewrite, send, setAgentPermission, setChatMode, state, stop, stopAndSend, toast, toggleWebSearch } from '../core/store'
 import type { UiMessage } from '../core/store'
 import type { ChatMode } from '../api/chat'
 import ApprovalCard from '../components/ApprovalCard.vue'
@@ -18,6 +18,7 @@ import brandLogo from '../assets/brand/lifemind-logo.png'
 import { renderMarkdown } from '../core/markdown'
 
 const draft = ref('')
+const boxEl = ref<HTMLTextAreaElement | null>(null)
 const streamEl = ref<HTMLElement | null>(null)
 const stick = ref(true)
 /**
@@ -451,12 +452,47 @@ watch(
     }),
 )
 
+/**
+ * 流式输出期间用户已经打了字：这颗钮先停、再发。
+ * 两个动作必须串行——后端新一轮入口会清掉上一轮残留的停止信号，
+ * 并行发会把中断信号吃掉，两条流写同一条 thread。等多久、能不能等，全在 store 里。
+ */
+const stopSendBusy = ref(false)
+
+/** 清空草稿并把输入框收回单行高度：高度是内联 style，清空不会自己退回去 */
+function clearDraft() {
+  draft.value = ''
+  void nextTick(() => {
+    const el = boxEl.value
+    if (el) el.style.height = 'auto'
+  })
+}
+
 function submit() {
   const text = draft.value.trim()
-  if (!text || state.streaming) return
-  draft.value = ''
+  if (!text) return
+  if (state.streaming) {
+    void submitStopAndSend()
+    return
+  }
+  clearDraft()
   stick.value = true
   void send(text)
+}
+
+async function submitStopAndSend() {
+  const text = draft.value.trim()
+  if (!text || stopSendBusy.value || state.stopping) return
+  stopSendBusy.value = true
+  try {
+    // 发出了才清草稿：没等上一轮收尾时它得留在框里，用户再点一次就行
+    if (await stopAndSend(text)) {
+      clearDraft()
+      stick.value = true
+    }
+  } finally {
+    stopSendBusy.value = false
+  }
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -600,11 +636,13 @@ function autoGrow(event: Event) {
       <!-- 输入框一整条圆角容器：上面留输入空间，操作组与发送钮收在框内底部，不再单独占一行 -->
       <div class="input-shell" :data-streaming="state.streaming">
         <textarea
+          ref="boxEl"
           v-model="draft"
           class="box"
           rows="1"
-          placeholder="说点什么，比如「明天下午三点项目评审，提前半小时提醒我」"
-          :disabled="state.streaming"
+          :placeholder="state.streaming
+            ? '可以先接着打，Enter 会中断这条回复并发送'
+            : '说点什么，比如「明天下午三点项目评审，提前半小时提醒我」'"
           @keydown="onKeydown"
           @input="autoGrow"
         ></textarea>
@@ -703,8 +741,31 @@ function autoGrow(event: Event) {
             </div>
           </div>
 
+          <!-- 流式中已经打了字：同一颗钮改成「中断并发送」，点一下先停再发 -->
           <button
-            v-if="state.streaming"
+            v-if="state.streaming && draft.trim()"
+            class="stop-send"
+            :class="{ 'is-stopping': state.stopping }"
+            type="button"
+            :disabled="!!state.pending || state.stopLocked || state.stopping"
+            :title="state.pending
+              ? '请先完成工具确认'
+              : state.stopping ? '正在中断，随后自动发送' : '中断这条回复，并发送这句话'"
+            :aria-label="state.stopping ? '正在中断，随后自动发送' : '中断并发送'"
+            @click="submitStopAndSend"
+          >
+            <span class="ss-glyph" aria-hidden="true">
+              <!-- |▶ ：竖条=结束这一条，三角=接着发出去，一个符号说完两个动作 -->
+              <svg class="ss-skip" viewBox="0 0 16 16">
+                <rect x="2.2" y="2.6" width="2.2" height="10.8" rx="1.1" />
+                <path d="M7.2 4.2 L12.8 8 L7.2 11.8 Z" />
+              </svg>
+              <span class="ss-ring" />
+            </span>
+            <span class="ss-label">{{ state.stopping ? '正在中断…' : '中断并发送' }}</span>
+          </button>
+          <button
+            v-else-if="state.streaming"
             class="send-icon stop"
             :class="{ 'is-stopping': state.stopping }"
             type="button"
@@ -1459,6 +1520,121 @@ function autoGrow(event: Event) {
   cursor: default;
 }
 
+/* 「中断并发送」：流式输出中用户已经接着打了字，这颗钮同时表达两件事——
+   先停、再发。沿用停止键的描边语言（红只勾边，不铺整块底），文字把动作说清；
+   符号用 |▶（结束这一条 + 接着发），比实心小方块更说得明白也更像一枚符号。 */
+.stop-send {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  height: 36px;
+  /* 两种文案字数不同，给个固定最小宽：切换时按钮不会左右抖 */
+  min-width: 146px;
+  padding: 0 14px 0 12px;
+  border: 1.5px solid var(--alert);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--alert);
+  font-size: var(--t-sm);
+  line-height: 1;
+  white-space: nowrap;
+  animation: stop-send-in 0.18s var(--ease);
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.stop-send:hover:not(:disabled) {
+  background: var(--alert-soft);
+}
+
+.stop-send:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* 不可点期（确认卡挂着、刚发出的 0.5 秒）：和停止键同一口径，中性色、不闪动画 */
+.stop-send:disabled {
+  border-color: var(--rule-strong);
+  color: var(--muted-soft);
+  cursor: default;
+}
+
+.ss-glyph {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+/* 笔画与文字同色，粗细跟着文字走，别让它比文案更抢眼 */
+.ss-skip {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+  overflow: visible;
+  transition: opacity 0.16s var(--ease), transform 0.16s var(--ease);
+}
+
+.ss-skip path {
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+
+.stop-send.is-stopping,
+.stop-send.is-stopping:disabled {
+  /* 中断中是「正在做一件事」，不是「不可用」：保持红描边，别被 :disabled 降成灰色 */
+  border-color: var(--alert);
+  color: var(--alert);
+  background: var(--alert-soft);
+  opacity: 1;
+  cursor: default;
+}
+
+/* 中断中：符号收掉，原地换成一枚转起来的小弧——这时的主角是「正在处理」 */
+.stop-send.is-stopping .ss-skip {
+  opacity: 0;
+  transform: scale(0.7);
+}
+
+.ss-label {
+  white-space: nowrap;
+}
+
+/* 中断中的弧：就地占住符号那一格转，不往外扩——外扩会碰到文字，看着像画歪了。
+   用 conic-gradient + 环形遮罩画完整的 3/4 圈，比 border 拼两个象限更像「在等」。 */
+.ss-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0deg 90deg, currentColor 90deg 360deg);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1.5px));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.stop-send.is-stopping .ss-ring {
+  opacity: 1;
+  animation: stop-ring-spin 0.9s linear infinite;
+}
+
+@keyframes stop-send-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 /* 停止键用描边式，不用整块红底——生成中是安静的等待态，不该像个警报按钮。
    方块放大（viewBox 里 11×11），圆角跟随整站；红色只勾边和图标，克制。 */
 .send-icon.stop {
@@ -1536,6 +1712,24 @@ function autoGrow(event: Event) {
 @media (prefers-reduced-motion: reduce) {
   .send-icon.stop.is-stopping .stop-ring {
     animation-duration: 3s;
+  }
+
+  .stop-send,
+  .stop-send.is-stopping .ss-ring {
+    animation: none;
+  }
+}
+
+/* 窄屏：只留 |▶ 符号，文字省掉，别把左边三枚胶囊挤下去 */
+@media (max-width: 560px) {
+  .stop-send {
+    min-width: 0;
+    gap: 0;
+    padding: 0 11px;
+  }
+
+  .stop-send .ss-label {
+    display: none;
   }
 }
 

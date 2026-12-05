@@ -13,6 +13,7 @@ import type {
   ApprovalPayload,
   Conversation,
   Notice,
+  PanelParams,
   PluginInfo,
   SseEvent,
   ToolFrame,
@@ -189,7 +190,7 @@ export const state = reactive({
   /** 当前显示的插件页参数。切页时由那张页还原，面板组件只读这三个字段 */
   activePlugin: '',
   activeTab: 'day',
-  panelParams: {} as { date?: string; id?: number },
+  panelParams: {} as PanelParams,
   /** 递增即表示「面板该重新取数了」，面板 watch 它 */
   panelEpoch: 0,
 
@@ -1645,23 +1646,115 @@ export async function stop(): Promise<void> {
   if (state.stopping) return
   state.stopping = true
 
-  try {
-    // 只写中断信号。剩下的全交给后端：它在检查点停下、落库截断内容、
-    // 继续把流吐完并发出 done 帧；前端一路收着，done 到了一切自然收尾。
-    // 这里不 abort、不动本地消息、不关 streaming——那会把后半段流丢掉。
-    await chatApi.stopChat(sid)
-  } catch (error) {
+  // 只写中断信号。剩下的全交给后端：它在检查点停下、落库截断内容、
+  // 继续把流吐完并发出 done 帧；前端一路收着，done 到了一切自然收尾。
+  // 这里不 abort、不动本地消息、不关 streaming——那会把后半段流丢掉。
+  if (!(await requestStop(sid))) {
     // 请求没发出去就别把按钮锁死，允许再点一次
     state.stopping = false
+  }
+}
+
+/**
+ * 写一次中断信号。stop() 与 stopAndSend() 共用这一步，区别只在停下来之后做什么。
+ *
+ * 对账定时器挂在这里，但「中断完成」不是此刻、而是后端的 done 帧：
+ * reconcileReplyOnce 内部有 state.streaming 判断，流还在跑时每次触发都直接跳过，
+ * 直到 done 帧关掉 streaming 后才去拉后端落库的截断内容。这样 gate/planner
+ * 那几处检查点停下时（那一路不推 text 帧），「好，这次先停在这里」也能补回来。
+ */
+async function requestStop(sid: number): Promise<boolean> {
+  try {
+    await chatApi.stopChat(sid)
+  } catch (error) {
     toast(`停止失败：${messageOf(error)}`, 'error')
+    return false
+  }
+  scheduleLateReplyCheck(sid)
+  return true
+}
+
+/**
+ * 「中断并发送」最多等多久（毫秒）。
+ * 图只在 gate / planner / llm_node / responder 四处读中断标记，一次长工具调用
+ * （比如搜索、批量写日程）中途是读不到的，那一轮只能等它自己走完。
+ */
+const STOP_SEND_WAIT_MS = 30_000
+
+/** 等这一轮真的收尾：done 帧一到 run.streaming 就为 false，不等连接物理关闭 */
+function waitRunIdle(run: SessionRun, timeoutMs: number): Promise<boolean> {
+  if (!run.streaming) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const started = Date.now()
+    const tick = () => {
+      if (!run.streaming) return resolve(true)
+      if (Date.now() - started >= timeoutMs) return resolve(false)
+      window.setTimeout(tick, 80)
+    }
+    window.setTimeout(tick, 80)
+  })
+}
+
+/**
+ * 中断当前这一轮，等它真的结束，再把新消息发出去。
+ *
+ * 为什么必须串行：后端在新一轮入口会 `clear_interrupt` 清掉残留的停止信号。
+ * 上一轮若还没走到检查点就被新请求抢先清掉，它会继续跑到结束，同时新一轮也进图——
+ * 两条流写同一条 thread，checkpoint 互相覆盖，任务和回复都会乱。
+ * 所以顺序只能是「写信号 → 等 done → 再发」，不能并行。
+ *
+ * 返回是否已经发出：false 时调用方要把草稿留在输入框，让用户再点一次。
+ */
+export async function stopAndSend(text: string): Promise<boolean> {
+  const content = text.trim()
+  if (!content) return false
+  const sid = state.sessionId
+  const run = runOf(sid)
+  // 上一轮刚好自己结束了：不必再写信号，直接发
+  if (!run || !run.streaming) {
+    void send(content)
+    return state.streaming
+  }
+  if (sid === null) return false
+  if (run.pending) {
+    toast('请先完成工具确认，再发送新消息', 'info')
+    return false
+  }
+  // 刚发出去的 0.5 秒内后端正在清上一轮残留的停止信号，这时写进去会被吃掉
+  if (state.stopLocked) {
+    toast('刚发出这一轮，稍等一下再中断', 'info')
+    return false
+  }
+  if (state.stopping) return false
+
+  state.stopping = true
+  if (!(await requestStop(sid))) {
+    state.stopping = false
+    return false
   }
 
-  // 对账定时器在这里挂上，但「中断完成」不是此刻、而是后端的 done 帧。
-  // reconcileReplyOnce 内部有 state.streaming 判断：流还在跑时每次触发都直接
-  // 跳过，直到 done 帧关掉 streaming 后，才真正去拉后端落库的截断内容。
-  // 这样 gate/planner 那几处检查点停下时（那一路不推 text 帧），
-  // 「好，这次先停在这里」也能在图跑完后被补回来。
-  scheduleLateReplyCheck(sid)
+  if (!(await waitRunIdle(run, STOP_SEND_WAIT_MS))) {
+    // 这一轮卡在没法中断的位置（长工具调用），先别发，避免两条流抢同一条 thread
+    state.stopping = false
+    toast('这一轮还在收尾，稍等一下再发', 'info')
+    return false
+  }
+
+  // 等的时候用户切走了会话：不能把这句话发到别的会话里
+  if (state.sessionId !== sid) {
+    state.stopping = false
+    toast('已中断上一轮，这句话没有发出', 'info')
+    return false
+  }
+
+  // 不能 await：send 会一直等到整轮流跑完才返回，await 会让调用方的「已发出」判断
+  // 拖到几秒之后，草稿迟迟不清。它到第一个 await 之前是同步执行的——消息入列、
+  // streaming 置位都已经完成，这里读一次就能知道到底发出去没有。
+  void send(content)
+  const started = state.streaming
+  // send 成功会 armStopGuard 复位 stopping；这里只在没发出去时兜底解锁
+  if (!started) state.stopping = false
+  return started
 }
 
 /**
@@ -1774,11 +1867,17 @@ export async function rewrite(messageId: number, content: string): Promise<void>
 /**
  * 拉一次要弹的通知。只弹本地没弹过的。
  *
- * 这是「网页内到点提醒」的落地方式：轮询而不是推送，因为项目里没有
- * WebSocket / SSE 常驻通道可以复用。30 秒一次足够——提醒的精度是分钟级。
+ * 去重靠 state.popped：同一条未读通知在用户点掉之前会被反复取到
+ * （通知表没有「已弹过」的时间字段），本地记一份已弹 id 才不会反复弹。
+ *
+ * noticeInFlight 只防一件事：上一轮请求还没回来（后端慢、网络抖）时，
+ * 下一拍的定时器不要叠加发出去，跳过即可。
  */
+let noticeInFlight = false
+
 export async function pollNotices(): Promise<void> {
-  if (!state.authed) return
+  if (!state.authed || noticeInFlight) return
+  noticeInFlight = true
   try {
     const page = await popupNotices()
     const fresh = page.records.filter((n) => !state.popped.includes(n.id))
@@ -1787,10 +1886,35 @@ export async function pollNotices(): Promise<void> {
       state.popped = [...state.popped, ...fresh.map((n) => n.id)]
     }
   } catch {
-    // 轮询失败不打扰用户，下一轮会自己恢复
+    // 拉取失败不打扰用户，下一轮会自己恢复
+  } finally {
+    noticeInFlight = false
   }
   // 角标用全量未读数，不能拿弹窗数凑：notPopup 的通知也算未读
   void refreshUnreadCount()
+}
+
+/* ---------------- 通知轮询 ---------------- */
+
+/**
+ * 通知没有推送通道（message 服务只有分页查询接口，没有 SSE / WebSocket），
+ * 前端只能定时去问，固定 5 秒一拍。提醒的精度是分钟级，5 秒已经够「几乎立刻」。
+ */
+const NOTICE_TICK = 5_000
+
+let noticeTimer: number | null = null
+
+export function startNoticeWatch(): void {
+  if (!state.authed || noticeTimer !== null) return
+  void pollNotices()
+  noticeTimer = window.setInterval(() => void pollNotices(), NOTICE_TICK)
+}
+
+export function stopNoticeWatch(): void {
+  if (noticeTimer !== null) {
+    window.clearInterval(noticeTimer)
+    noticeTimer = null
+  }
 }
 
 /** 未读角标。失败静默，下一轮轮询会重试 */

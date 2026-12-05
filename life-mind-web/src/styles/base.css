@@ -230,3 +230,24 @@ a {
   font-size: var(--t-sm);
   line-height: var(--lh-body);
 }
+
+/**
+ * 数字框不要浏览器原生 spinner。
+ *
+ * 那对上下三角是系统控件：深色主题下会露出白底 + 黑三角，尺寸和配色都不受
+ * 页面控制，和全站的发丝描边完全不是一套语言（截图里最刺眼的就是它）。
+ * 这里全局关掉，兜住所有漏改的角落；需要步进的地方用 components/NumberStepper.vue
+ * 自绘——细尖角 + 发丝分隔线，颜色跟着 token 走。
+ *
+ * 金额框不换步进器：金额是手输的，没人会用 0.01 的步长点三角。
+ */
+input[type='number'] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}

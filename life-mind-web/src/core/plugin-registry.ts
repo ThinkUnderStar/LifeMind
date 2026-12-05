@@ -14,6 +14,7 @@
 import type { Component } from 'vue'
 import SchedulePanel from '../plugins/schedule/SchedulePanel.vue'
 import HealthPanel from '../plugins/health/HealthPanel.vue'
+import BillPanel from '../plugins/bill/BillPanel.vue'
 
 export interface PluginManifest {
   /** 必须与后端 plugin_key 完全一致 */
@@ -69,6 +70,28 @@ export const PLUGIN_MANIFESTS: PluginManifest[] = [
       diary: 'emotion',
     },
     icon: 'puzzle',
+  },
+  {
+    key: 'bill',
+    name: '账单',
+    hint: '记账、订阅哨兵、待确认账单',
+    panel: BillPanel,
+    // 三个模块；余额预警是后台任务，不占分段
+    defaultTab: 'ledger',
+    views: {
+      // 模块① 账单（统计与预演是它的视图，统一落到 ledger）
+      bills: 'ledger',
+      bill: 'ledger',
+      ledger: 'ledger',
+      stats: 'ledger',
+      cashflow: 'ledger',
+      // 模块② 订阅哨兵
+      subscription: 'subscription',
+      subscribe: 'subscription',
+      // 模块③ 待确认账单
+      pending: 'pending',
+    },
+    icon: 'list',
   },
 ]
 

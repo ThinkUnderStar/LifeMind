@@ -89,7 +89,7 @@ function cellTitle(key: string): string {
     return t ? `${key} · ${t.mood}` : `${key} · 没有日记`
   }
   const n = countOf(key)
-  return n ? `${key} · ${n} 条指标` : `${key} · 没有记录`
+  return n ? `${key} · ${n} 条记录` : `${key} · 没有记录`
 }
 
 async function load() {

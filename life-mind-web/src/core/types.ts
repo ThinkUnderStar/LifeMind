@@ -89,6 +89,14 @@ export interface ApprovalPayload {
   question: string
   options: Array<'approve' | 'reject' | 'edit'>
   /**
+   * 要动的到底是哪一条——后端按 id 只读回查出来的人话，例如：
+   * [['事项', '项目评审'], ['时间', '2026-12-06 15:00 ~ 16:00'], ['状态', '未完成']]。
+   *
+   * 有它就不必让用户对着「条目 143」盲点同意；查不到时没有这个字段，
+   * 卡片退回只显示原始参数，两种形态都能用。
+   */
+  details?: Array<[string, string]>
+  /**
    * 发卡时的轮次指纹（用户消息条数 + 末条摘要）。
    * 回传时原样带给后端，用来挡掉「几天前没人处理的卡被翻出来重新点同意」——
    * 没有它，后端只能判断「有没有挂起」，判断不了「挂起的是哪一轮」。
@@ -252,6 +260,20 @@ export interface FeedbackRecord {
 /* =========================== 右侧工作区页面 =========================== */
 
 /**
+ * agent 的 ui 帧带来的面板定位参数。
+ *
+ * - date：定位到某一天（日程月历、健康日历、账单的月份）；
+ * - id：定位到某一条（详情面板、账单行）；
+ * - section：插件内部的子分段。账单的「统计」「预演」和「明细」共用 ledger 视图，
+ *   只靠 view 分不开，agent 用这个值告诉面板进来先切到哪一屏。
+ */
+export interface PanelParams {
+  date?: string
+  id?: number
+  section?: string
+}
+
+/**
  * 工作区里的一张页面，和对话区互不掺和。
  * 只有一种 kind：plugin；pluginKey 为 null 就是空白页，列出能打开的插件，点一个在本页就地打开。
  * 左栏里的插件服务库、通知、意见反馈、个人主页都是顶层独立界面，不在这里开标签。
@@ -265,7 +287,7 @@ export interface WorkspacePage {
   /** 插件面板内的分段，切走再切回来要还原 */
   tab?: string
   /** agent 的 ui 帧带来的定位参数 */
-  params?: { date?: string; id?: number }
+  params?: PanelParams
 }
 
 /* =========================== 通知 =========================== */
@@ -324,7 +346,7 @@ export interface UiFrame {
   view: string
   /** 人话动作名，如「查看日程」 */
   label: string
-  params: { date?: string; id?: number }
+  params: PanelParams
 }
 
 /* =========================== 健康 =========================== */
@@ -368,3 +390,123 @@ export interface EmotionDiary {
   degraded: boolean
   createTime: string | null
 }
+
+/* =========================== 账单 / 待确认 / 现金流 =========================== */
+
+/** 正式账单。金额正数存储，方向由 direction 表达；错账走红冲不改历史 */
+export interface Bill {
+  id: number
+  userId: number
+  direction: 'expense' | 'income'
+  amount: number
+  billDate: string
+  purpose: string | null
+  note: string | null
+  source: string | null
+  /** 红冲账指向的原账单ID；正常账单为 null */
+  reversalOf: number | null
+  createTime: string | null
+  updateTime: string | null
+}
+
+/** 待确认账单：会有钱进出但还没付。pending 态可随意改，转正才开始计 1 天锁定 */
+export interface PendingBill {
+  id: number
+  userId: number
+  direction: 'expense' | 'income'
+  amount: number
+  expectedDate: string
+  purpose: string | null
+  note: string | null
+  status: 'pending' | 'confirmed' | 'cancelled'
+  confirmedBillId: number | null
+  /** web / agent / subscription_sentinel */
+  source: string | null
+  /** 订阅扣款来源的订阅ID；手动记为 null */
+  sourceRefId: number | null
+  /** 订阅扣款的应扣日（这一期）；手动记为 null */
+  sourcePeriod: string | null
+  createTime: string | null
+  updateTime: string | null
+}
+
+/** 收支统计 */
+export interface BillStats {
+  income: number
+  expense: number
+  balance: number
+  count: number
+}
+
+/** 现金流预演：逐日预计余额，warnings 是跌破 0 的日子 */
+export interface CashflowPreview {
+  days: Array<{ date: string; balance: number; note: string | null }>
+  warnings: Array<{ date: string; balance: number; note: string | null }>
+}
+
+/** 转正结果：待确认记录（新状态）+ 生成的正式账单 */
+export interface BillConfirmResult {
+  pending: PendingBill
+  bill: Bill
+}
+
+/* =========================== 模块② 订阅哨兵 =========================== */
+
+/** 扣款周期。后端校验正则只认这四个值，前端别自造 */
+export type SubscriptionCycle = 'weekly' | 'monthly' | 'quarterly' | 'yearly'
+
+/**
+ * 一笔周期订阅。哨兵只看两组字段，都由用户自己填：
+ * 扣款（cycle + nextChargeDate）、试用（trialEndDate 非空即试用中）。
+ *
+ * 到扣款日不会自动记账：后端生成一条待确认账 + 一条非弹窗通知，确认后才落正式账单。
+ */
+export interface Subscription {
+  id: number
+  userId: number
+  name: string
+  amount: number
+  currency: string
+  cycle: SubscriptionCycle
+  nextChargeDate: string
+  trialEndDate: string | null
+  category: string | null
+  status: 'active' | 'cancelled' | 'expired'
+  source: string | null
+  note: string | null
+  createTime: string | null
+  updateTime: string | null
+}
+
+/**
+ * 两类提醒，都由用户自己填的日期直接推出来。
+ * 「涨价」「闲置」已删除：那两类要系统自己记住上次扣多少、推断多久没用，
+ * 用户没设过也不认，误报成本高于收益。
+ */
+export type SubscriptionAlertType = 'trial_ending' | 'upcoming_charge'
+
+export interface SubscriptionAlert {
+  id: number
+  name: string
+  type: SubscriptionAlertType
+  message: string
+  /** 扣款日或试用到期日 */
+  date: string | null
+  amount: number
+}
+
+/** 哨兵扫描结果：两类计数 + 明细 + active 订阅折算的月度总额 */
+export interface SubscriptionScan {
+  alerts: SubscriptionAlert[]
+  trialEnding: number
+  upcomingCharge: number
+  monthlyTotal: number
+}
+
+/** 订阅到点结算结果：生成待确认账的条数与被幂等跳过的条数 */
+export interface SubscriptionSettleResult {
+  generated: number
+  skipped: number
+  pendingIds: number[]
+}
+

@@ -13,7 +13,7 @@
  * 工作区宽度可拖、开合与宽度都记在本地；窄屏（≤1180）换成底部三段切换。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { openWorkspace, pollNotices, state } from '../core/store'
+import { openWorkspace, startNoticeWatch, state, stopNoticeWatch } from '../core/store'
 import SessionRail from './SessionRail.vue'
 import ChatColumn from './ChatColumn.vue'
 import PanelHost from './PanelHost.vue'
@@ -26,7 +26,6 @@ import ToastLayer from '../components/ToastLayer.vue'
 import NoticeLayer from '../components/NoticeLayer.vue'
 
 const pane = ref<'rail' | 'chat' | 'panel'>('chat')
-let timer: number | null = null
 
 /* ---------------- 中间内容区与工作区 ---------------- */
 
@@ -90,12 +89,13 @@ const mainStyle = computed(() => ({
 }))
 
 onMounted(() => {
-  void pollNotices()
-  timer = window.setInterval(() => void pollNotices(), 30_000)
+  // 通知的拉取时机由 store 统一管：可见时 5s 一拍，不可见时停，
+  // 重新可见/获得焦点/网络恢复立刻补一拍（原来这里是死板的 30s setInterval）
+  startNoticeWatch()
 })
 
 onBeforeUnmount(() => {
-  if (timer !== null) window.clearInterval(timer)
+  stopNoticeWatch()
 })
 </script>
 

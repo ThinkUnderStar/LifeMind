@@ -32,6 +32,9 @@ const METRICS = [
   { metric: 'sleep', name: '睡眠', unit: 'h' },
   { metric: 'blood_sugar', name: '血糖', unit: 'mmol/L' },
   { metric: 'step', name: '步数', unit: '步' },
+  // 没有数值的身体不适：腿疼、头痛、拉肚子……value 直接写状况，不要单位。
+  // agent 侧同样落 metric=symptom，两边口径一致才能在同一行里混排。
+  { metric: 'symptom', name: '状况', unit: '' },
 ]
 
 const metricKey = ref(METRICS[0].metric)
@@ -143,7 +146,7 @@ onUnmounted(() => activeTween?.kill())
 <template>
   <div class="records">
     <div class="bar">
-      <span class="label">这一天的指标</span>
+      <span class="label">这一天的记录</span>
       <span class="pad"></span>
       <button class="toggle" type="button" :aria-expanded="showForm" @click="showForm = !showForm">
         {{ showForm ? '收起' : '＋ 记一条' }}
@@ -164,10 +167,10 @@ onUnmounted(() => activeTween?.kill())
           <input v-model="customName" class="field" type="text" placeholder="如 体脂率" />
         </label>
         <label class="cell">
-          <span>数值</span>
-          <input v-model="value" class="field" type="text" placeholder="如 70" />
+          <span>{{ metricKey === 'symptom' ? '状况' : '数值' }}</span>
+          <input v-model="value" class="field" type="text" :placeholder="metricKey === 'symptom' ? '如 腿疼' : '如 70'" />
         </label>
-        <label class="cell">
+        <label v-if="metricKey !== 'symptom'" class="cell">
           <span>单位</span>
           <input v-if="isCustom" v-model="customUnit" class="field" type="text" placeholder="可空" />
           <input v-else :value="unit" class="field" type="text" readonly />
@@ -189,7 +192,7 @@ onUnmounted(() => activeTween?.kill())
 
     <p v-if="loading && !rows.length" class="empty">正在取…</p>
     <p v-else-if="!rows.length" class="empty">
-      这一天还没有健康记录。聊天里提到体重、血压、睡眠这些，会被自动记到那一天。
+      这一天还没有健康记录。聊天里提到体重、血压、睡了多久，或者说了哪儿不舒服，都会被记到这一天。
     </p>
 
     <ul v-else ref="listEl" class="lines">

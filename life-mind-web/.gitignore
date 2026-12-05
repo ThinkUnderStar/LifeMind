@@ -2,6 +2,9 @@ node_modules/
 dist/
 .vite/
 
+# esbuild 在受限环境下的临时目录（系统 Temp 不可写时用它兜底）
+.tmpbuild/
+
 # nginx 运行时生成物：配置、日志、pid、临时缓冲都在这里，不进版本库
 .nginx/
 

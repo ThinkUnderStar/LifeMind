@@ -8,6 +8,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import DateBox from '../../components/DateBox.vue'
+import NumberStepper from '../../components/NumberStepper.vue'
 import { createSeries, deleteSeries, getSeries, listSeries, updateSeries } from '../../api/schedule'
 import type { Series } from '../../core/types'
 import { parseDateTime, timeText, toDateString } from '../../core/date'
@@ -28,16 +29,31 @@ const busy = ref(false)
  * 「从下周三起改成八点」，那边有具体实例可锚定。
  */
 const editingId = ref<number | null | undefined>(undefined)
-const form = ref({
-  itemType: 'schedule' as 'schedule' | 'todo',
+/** 间隔/时长/次数都走 NumberStepper，空值用 null 表示（时长和次数本来就可以不填） */
+interface SeriesForm {
+  itemType: 'schedule' | 'todo'
+  title: string
+  freq: 'DAILY' | 'WEEKLY' | 'MONTHLY'
+  interval: number | null
+  byDay: string[]
+  date: string
+  clock: string
+  duration: number | null
+  countLimit: number | null
+  until: string
+  location: string
+}
+
+const form = ref<SeriesForm>({
+  itemType: 'schedule',
   title: '',
-  freq: 'WEEKLY' as 'DAILY' | 'WEEKLY' | 'MONTHLY',
+  freq: 'WEEKLY',
   interval: 1,
-  byDay: ['WE'] as string[],
+  byDay: ['WE'],
   date: toDateString(new Date()),
   clock: '20:00',
-  duration: '',
-  countLimit: '',
+  duration: null,
+  countLimit: null,
   until: '',
   location: '',
 })
@@ -130,8 +146,8 @@ function startCreate() {
     byDay: ['WE'],
     date: toDateString(new Date()),
     clock: '20:00',
-    duration: '',
-    countLimit: '',
+    duration: null,
+    countLimit: null,
     until: '',
     location: '',
   }
@@ -148,8 +164,8 @@ async function startEdit(series: Series) {
     byDay: series.byDay ?? [],
     date: start ? toDateString(start) : toDateString(new Date()),
     clock: start ? timeText(start) : '20:00',
-    duration: series.durationMinutes ? String(series.durationMinutes) : '',
-    countLimit: series.countLimit ? String(series.countLimit) : '',
+    duration: series.durationMinutes ? series.durationMinutes : null,
+    countLimit: series.countLimit ? series.countLimit : null,
     until: series.untilDate ?? '',
     location: series.location ?? '',
   }
@@ -289,7 +305,7 @@ watch(() => props.epoch, load, { immediate: true })
         <span class="lab">间隔</span>
         <div class="unit">
           <span>每</span>
-          <input v-model.number="form.interval" class="field num" type="number" min="1" max="12" />
+          <NumberStepper v-model="form.interval" class="num" :min="1" :max="12" />
           <span>{{ form.freq === 'DAILY' ? '天' : form.freq === 'WEEKLY' ? '周' : '个月' }}</span>
         </div>
       </div>
@@ -333,7 +349,7 @@ watch(() => props.epoch, load, { immediate: true })
       <div v-if="editingId === null && form.itemType === 'schedule'" class="row2">
         <span class="lab">时长</span>
         <div class="unit">
-          <input v-model="form.duration" class="field num" type="number" min="0" max="1440" placeholder="0" />
+          <NumberStepper v-model="form.duration" class="num" :min="0" :max="1440" placeholder="0" />
           <span>分钟，可空</span>
         </div>
       </div>
@@ -343,7 +359,7 @@ watch(() => props.epoch, load, { immediate: true })
       <div class="row2">
         <span class="lab">次数</span>
         <div class="unit">
-          <input v-model="form.countLimit" class="field num" type="number" min="1" placeholder="不限" />
+          <NumberStepper v-model="form.countLimit" class="num" :min="1" placeholder="不限" />
           <span>次后停</span>
         </div>
       </div>
@@ -501,9 +517,10 @@ watch(() => props.epoch, load, { immediate: true })
 }
 
 /* 数字框 76px：装得下「不限」两个字的占位符，也给右侧上下箭头留了位置 */
-.field.num {
+/* 数字步进器：宽度和原来一致（76px），文字居中由组件内部处理。
+   不再挂 .field —— 那是全局输入框样式（自带边框和内边距），套在组件外壳上会双层描边 */
+.num {
   flex: 0 0 76px;
-  text-align: center;
 }
 
 .ro {

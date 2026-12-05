@@ -10,6 +10,10 @@
  * 后端给的是一段纯文本（动作 + 一行 JSON 参数），这里把它拆回结构：
  * 动作做标题，参数做字段表。拆不出来就原样显示，保证任何工具的确认卡都能用。
  * 字段一律翻成人话：技术键名（item_ids 之类）不上屏，编号列表折成「N 条：…」。
+ *
+ * 光有参数还不够：写工具的入参常常只有一个 id，卡片就成了「条目 143」。
+ * 所以后端会按 id 只读回查一次，把「要动的是哪一条」放进 `details`——
+ * 那几行排在参数前面，参数里只剩 id 的行随之隐藏（id 已经被翻成标题了）。
  */
 import { computed, ref, watch } from 'vue'
 import { respond, state } from '../core/store'
@@ -104,6 +108,43 @@ const parsed = computed(() => {
   }
 })
 
+// 只带 id 的参数不用单独占一行：后端已经把 id 换成「事项/时间/金额」摆上来了，
+// 再显示一行「条目 143」只会把真正要读的信息挤下去
+const ID_ONLY_KEYS = new Set([
+  'id',
+  'ids',
+  'bill_id',
+  'item_id',
+  'item_ids',
+  'memo_id',
+  'pending_id',
+  'subscription_id',
+  'series_id',
+  'task_id',
+  'task_ids',
+])
+
+/**
+ * 卡片上的事实行 = 后端回查的「当前是什么」（details）+ 模型给的其余参数。
+ * 回查那几行排在前面：用户先确认「是不是这一条」，再看「要改成什么」。
+ */
+const facts = computed<Fact[]>(() => {
+  const rows: Fact[] = []
+
+  const details = state.pending?.details ?? []
+  details.forEach(([label, value], index) => {
+    rows.push({ key: `detail-${index}`, label, value: String(value) })
+  })
+
+  const hasDetails = details.length > 0
+  for (const fact of parsed.value.facts) {
+    if (hasDetails && ID_ONLY_KEYS.has(fact.key)) continue
+    rows.push(fact)
+  }
+  return rows
+})
+
+
 // 换了一张新的确认卡就退出编辑态，否则上一张的内容会漏到下一张
 watch(
   () => state.pending,
@@ -145,8 +186,8 @@ async function submitEdit() {
       <template v-if="parsed.action">
         <p class="action">{{ parsed.action }}</p>
         <p class="hint">确认后才继续执行</p>
-        <dl v-if="parsed.facts.length" class="facts">
-          <div v-for="fact in parsed.facts" :key="fact.key" class="fact">
+        <dl v-if="facts.length" class="facts">
+          <div v-for="fact in facts" :key="fact.key" class="fact">
             <dt>{{ fact.label }}</dt>
             <dd :class="{ mono: fact.mono }">
               <span v-if="fact.tag" class="tag">{{ fact.value }}</span>

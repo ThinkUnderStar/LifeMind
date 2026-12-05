@@ -1,0 +1,421 @@
+/**
+ * 账单插件共用的按钮语言：模块工具条（.bill-head）+ 行内操作（.bill-ops）。
+ * 账单 / 订阅哨兵 / 待确认 / 余额预警 四个模块共用这一份。
+ *
+ * 最初行内按钮是纯文字，只有 hover 变色——深色主题下一排灰字，看不出哪儿能点。
+ * 统一成胶囊后：工具条里「左侧描边单选组 + 右侧一个实心主操作」，
+ * 行内操作默认细边浅墨，不可逆的删除平时只红字、两段确认时才转实心红。
+ *
+ * 类名带 bill- 前缀且不带 scoped，是为了几个组件共用一份而不是各抄一遍；
+ * 用 import 引入，保证只在账单面板加载时生效。
+ */
+
+/*
+ * ---------- 模块工具条 ----------
+ *
+ * 这里踩过一个坑：原来每个模块各写一份 .head/.views/.add，都是 `display:flex` 且
+ * 按钮没写 `white-space:nowrap`。面板被拖窄时 flex 会把每颗胶囊压到小于文字宽度，
+ * 于是「生效中」被拆成「生效 / 中」、「＋ 记一笔订阅」被拆成两行——一排又高又窄的
+ * 药丸，看着就丑。修法有两条，缺一不可：
+ *   1) 按钮自身 `flex: none` + `white-space: nowrap`：字绝不折；
+ *   2) 工具条 `flex-wrap: wrap`：窄了就让整颗胶囊换行，而不是把它压扁。
+ *
+ * 另外原来一排全是同款描边胶囊，看不出哪个是主操作。现在统一成
+ * 「左侧单选胶囊组（描边）+ 右侧一个实心主操作（--signal 底）」，
+ * 每个模块扫一眼就知道该点哪儿。
+ */
+.bill-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: var(--s4);
+}
+
+/* 撑开左右两半；min-width:0 是让它在窄面板里能被压缩而不是顶出去 */
+.bill-grow {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 单选胶囊组：生效中/全部 这类互斥筛选 */
+.bill-views {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bill-chip {
+  flex: none;
+  padding: 5px 13px;
+  font-family: inherit;
+  font-size: var(--t-xs);
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+
+.bill-chip:hover:not(.on) {
+  color: var(--ink);
+  border-color: var(--rule-strong);
+}
+
+/* 选中态：描边转主色 + 极浅铺底，不抢主操作的实心重量 */
+.bill-chip.on {
+  color: var(--ink);
+  border-color: var(--signal);
+  background: var(--signal-soft);
+}
+
+.bill-chip:focus-visible {
+  outline: 2px solid var(--signal-line);
+  outline-offset: 1px;
+}
+
+/* 主操作：每个模块只给一个实心胶囊。margin-left:auto 保证它永远贴右，
+   哪怕筛选胶囊把它挤到了第二行 */
+.bill-add {
+  flex: none;
+  margin-left: auto;
+  padding: 5px 14px;
+  font-family: inherit;
+  font-size: var(--t-xs);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--on-signal);
+  background: var(--signal);
+  border: 1px solid var(--signal);
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.bill-add:hover:not(:disabled) {
+  background: var(--signal-deep);
+  border-color: var(--signal-deep);
+}
+
+.bill-add:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.bill-add:focus-visible {
+  outline: 2px solid var(--signal-line);
+  outline-offset: 2px;
+}
+
+.bill-add:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 行内文字动作：像链接，但保留按钮语义和键盘焦点环 */
+.bill-link {
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  color: var(--signal);
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--signal-line);
+  cursor: pointer;
+}
+
+.bill-link:hover:not(:disabled) { border-bottom-color: var(--signal); }
+.bill-link:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.bill-ops {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bill-ops button {
+  font-family: inherit;
+  font-size: var(--t-xs);
+  line-height: 1;
+  min-width: 52px;
+  padding: 6px 12px;
+  text-align: center;
+  white-space: nowrap;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease),
+    border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+.bill-ops button:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--rule-strong);
+  background: var(--paper-sunken);
+}
+
+/* 按下去要有位移，否则胶囊只是「画得像按钮」，手感还是文字 */
+.bill-ops button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.bill-ops button:focus-visible {
+  outline: 2px solid var(--signal-line);
+  outline-offset: 1px;
+}
+
+.bill-ops button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 主操作：每个模块只给一个实心胶囊，扫一眼就知道该点哪个 */
+.bill-ops .act {
+  color: var(--on-signal);
+  background: var(--signal);
+  border-color: var(--signal);
+  font-weight: 500;
+}
+
+.bill-ops .act:hover:not(:disabled) {
+  color: var(--on-signal);
+  background: var(--signal-deep);
+  border-color: var(--signal-deep);
+}
+
+/* 不可逆操作：平时红字细边，悬停铺浅红，两段确认的待点状态才转实心红 */
+.bill-ops .danger {
+  color: var(--alert);
+}
+
+.bill-ops .danger:hover:not(:disabled) {
+  color: var(--alert);
+  border-color: var(--alert);
+  background: var(--alert-soft);
+}
+
+.bill-ops .danger[data-armed='true'] {
+  color: var(--paper);
+  background: var(--alert);
+  border-color: var(--alert);
+  font-weight: 500;
+}
+
+/*
+ * 「已锁定」「已生成正式账」这类不可点的状态：做成虚边灰胶囊。
+ * 和按钮同尺寸所以排得整齐，虚线边则明确说「这里按不了」。
+ */
+.bill-ops .lock {
+  font-size: var(--t-xs);
+  line-height: 1;
+  padding: 6px 12px;
+  color: var(--muted);
+  border: 1px dashed var(--rule);
+  border-radius: var(--r-pill);
+  white-space: nowrap;
+}
+
+/*
+ * ---------- 弹窗 ----------
+ *
+ * 这里原来有个隐蔽的类名冲突：字段行用了 `.field`，而 base.css 里的 `.field`
+ * 是**输入框自己**的样式（width:100% + padding + border + 圆角 + 纸底）。
+ * 结果每一行 label+input 都被画成一块圆角描边卡片，里面再套一个没设背景的原生
+ * input（浏览器默认纯白）——深色主题下就是「七个白框套七个灰框」，又亮又碎。
+ *
+ * 现在的分工：
+ *   行 = .bill-frow（只管排版，没有任何边框/底色）
+ *   框 = .bill-dialog input（唯一有边框和底色的元素，跟随主题）
+ * 别再把行叫成 .field，也别在 input 上省 background。
+ */
+.bill-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.46);
+}
+
+.bill-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(460px, 100%);
+  max-height: 86vh;
+  overflow: hidden;
+  background: var(--paper-raised);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+}
+
+.bill-dlg-head {
+  padding: 18px 22px 0;
+}
+
+.bill-dlg-head h3 {
+  font-size: var(--t-md);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.bill-dlg-sub {
+  margin-top: 6px;
+  font-size: var(--t-xs);
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.bill-dlg-body {
+  display: grid;
+  gap: 10px;
+  padding: 16px 22px 6px;
+  overflow-y: auto;
+}
+
+/* 字段行：左标签右控件，靠 10px 行距分段，不画行间横线 */
+.bill-frow {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.bill-frow > label {
+  font-size: var(--t-xs);
+  line-height: 1.35;
+  color: var(--muted);
+  text-align: right;
+}
+
+/*
+ * 输入框：深色主题下必须是深底浅字，别让浏览器默认白底漏出来。
+ * 弹窗里的输入框和列表上方的行内小框（月份、天数）共用这一套，只是尺寸不同。
+ */
+.bill-dialog input,
+.bill-input {
+  min-width: 0;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: var(--t-sm);
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--paper-sunken);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+
+/* 弹窗里撑满一行、且厚一点，点击区更舒服；行内小框保持内容宽度 */
+.bill-dialog input { width: 100%; padding: 7px 10px; }
+.bill-input { width: auto; font-size: var(--t-xs); }
+
+.bill-dialog input::placeholder,
+.bill-input::placeholder { color: var(--muted-soft); }
+
+.bill-dialog input:hover:not(:focus),
+.bill-input:hover:not(:focus) { border-color: var(--rule-strong); }
+
+.bill-dialog input:focus,
+.bill-input:focus {
+  outline: none;
+  background: var(--paper-raised);
+  border-color: var(--signal);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 14%, transparent);
+}
+
+/* 原生日期/月控件（日历图标、弹层）跟着主题走，否则深色下图标是黑的看不见 */
+.bill-dialog input[type='date'],
+.bill-dialog input[type='time'],
+.bill-dialog input[type='month'],
+.bill-input[type='date'],
+.bill-input[type='time'],
+.bill-input[type='month'] {
+  color-scheme: light;
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-theme='dark'] .bill-dialog input[type='date'],
+html[data-theme='dark'] .bill-dialog input[type='time'],
+html[data-theme='dark'] .bill-dialog input[type='month'],
+html[data-theme='dark'] .bill-input[type='date'],
+html[data-theme='dark'] .bill-input[type='time'],
+html[data-theme='dark'] .bill-input[type='month'] {
+  color-scheme: dark;
+}
+
+/* 字段区里的补充说明：左边空出标签列，跟输入框左边缘对齐 */
+.bill-dlg-hint {
+  padding-left: 74px;
+  font-size: 10px;
+  line-height: 1.75;
+  color: var(--muted);
+}
+
+.bill-dlg-err {
+  margin: 8px 22px 0;
+  padding: 7px 10px;
+  font-size: var(--t-xs);
+  line-height: 1.6;
+  color: var(--alert);
+  background: var(--alert-soft);
+  border-radius: var(--r-sm);
+}
+
+/* 底部动作条：一条发丝线隔开，右对齐，取消是文字、保存是实心胶囊 */
+.bill-dlg-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 12px 22px 16px;
+  border-top: 1px solid var(--rule);
+}
+
+.bill-btn {
+  padding: 7px 16px;
+  font-family: inherit;
+  font-size: var(--t-xs);
+  line-height: 1.5;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+
+.bill-btn-plain {
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.bill-btn-plain:hover:not(:disabled) { color: var(--ink); background: var(--paper-sunken); }
+
+.bill-btn-fill {
+  color: var(--on-signal);
+  background: var(--signal);
+  border: 1px solid var(--signal);
+  font-weight: 500;
+}
+
+.bill-btn-fill:hover:not(:disabled) {
+  background: var(--signal-deep);
+  border-color: var(--signal-deep);
+}
+
+.bill-btn:focus-visible { outline: 2px solid var(--signal-line); outline-offset: 2px; }
+.bill-btn:disabled { opacity: 0.45; cursor: not-allowed; }

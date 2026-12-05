@@ -23,6 +23,7 @@ export const SERVICE = {
   message: '/life-mind/message',
   agent: '/life-mind/agent',
   health: '/life-mind/health',
+  bill: '/life-mind/bill',
 } as const
 
 export const BASE = (import.meta.env.VITE_API_BASE as string) || '/api'

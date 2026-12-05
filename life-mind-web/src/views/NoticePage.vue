@@ -21,6 +21,7 @@ const items = computed(() =>
 function typeText(type: string): string {
   const map: Record<string, string> = {
     reminder: '日程提醒',
+    schedule: '日程提醒',
     health: '健康提醒',
     system: '系统通知',
     feedback: '反馈回复',
@@ -28,6 +29,10 @@ function typeText(type: string): string {
     comment: '评论',
     reply: '回复',
     follow: '关注',
+    // 账单服务（life-mind-bill）后台任务投来的两条：
+    // 余额预警是每日定时扫现金流预演得出，订阅扣款是到扣款日生成待确认账时发的
+    bill_balance_warning: '余额预警',
+    bill_subscription_due: '订阅扣款',
   }
   return map[type] ?? '通知'
 }
@@ -47,7 +52,7 @@ function timeText(raw: string | null): string {
       <header class="head">
         <div>
           <h1>通知</h1>
-          <p class="lede">日程提醒、反馈回复和系统消息都在这里。</p>
+          <p class="lede">日程提醒、余额预警、订阅扣款和系统消息都在这里。</p>
         </div>
       </header>
 
