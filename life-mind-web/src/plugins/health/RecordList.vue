@@ -386,4 +386,21 @@ onUnmounted(() => activeTween?.kill())
 .kill:hover {
   color: var(--alert);
 }
+
+/* 触摸设备没有悬停：删除入口必须常驻，点击区撑到 30px（见 DaySpine 同一处说明） */
+@media (hover: none) {
+  .line {
+    grid-template-columns: minmax(0, 1fr) 30px;
+  }
+
+  .kill {
+    opacity: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    margin: -6px 0 -6px -2px;
+  }
+}
 </style>

@@ -317,6 +317,40 @@ button.open:hover .title {
   color: var(--alert);
 }
 
+/* 触摸设备没有悬停：删除入口必须常驻，点击区撑到 30px（见 DaySpine 同一处说明） */
+@media (hover: none) {
+  .todo {
+    grid-template-columns: 18px minmax(0, 1fr) 30px;
+  }
+
+  .kill {
+    opacity: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    margin: -6px 0 -6px -2px;
+  }
+
+  .check {
+    width: 18px;
+    height: 18px;
+    margin-top: 1px;
+    justify-self: center;
+  }
+
+  .check[data-on='true']::after {
+    left: 6px;
+    top: 3px;
+  }
+
+  /* 标题写满时右边界正好顶到删除钮，中间零间隙，看起来像被压住 */
+  .content {
+    padding-right: var(--s2);
+  }
+}
+
 .empty,
 .blank {
   font-size: var(--t-sm);

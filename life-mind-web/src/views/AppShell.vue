@@ -13,7 +13,7 @@
  * 工作区宽度可拖、开合与宽度都记在本地；窄屏（≤1180）换成底部三段切换。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { openWorkspace, startNoticeWatch, state, stopNoticeWatch } from '../core/store'
+import { backToChat, openWorkspace, startNoticeWatch, state, stopNoticeWatch } from '../core/store'
 import SessionRail from './SessionRail.vue'
 import ChatColumn from './ChatColumn.vue'
 import PanelHost from './PanelHost.vue'
@@ -32,6 +32,18 @@ const pane = ref<'rail' | 'chat' | 'panel'>('chat')
 function showWorkspace() {
   openWorkspace()
   pane.value = 'panel'
+}
+
+/**
+ * 底部三段导航在窄屏是唯一的出口。
+ *
+ * 四个独立页（插件服务库 / 通知 / 意见反馈 / 个人主页）在窄屏会把左栏藏掉，
+ * 桌面还能靠左栏点回去，手机上就没有任何返回入口——进去了只能刷新页面。
+ * 所以独立页里点这三段中的任何一段，都先把 mainView 拉回对话，再切对应的段。
+ */
+function toPane(next: 'rail' | 'chat' | 'panel') {
+  if (state.mainView !== 'chat') backToChat()
+  pane.value = next
 }
 
 /* ---------------- 工作区宽度（拖拽） ---------------- */
@@ -136,10 +148,12 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <nav v-if="state.mainView === 'chat'" class="tabs" aria-label="切换区域">
-      <button type="button" :aria-current="pane === 'rail'" @click="pane = 'rail'">会话</button>
-      <button type="button" :aria-current="pane === 'chat'" @click="pane = 'chat'">对话</button>
-      <button type="button" :aria-current="pane === 'panel'" @click="showWorkspace">工作区</button>
+    <!-- 窄屏底部三段导航。独立页里也要显示——那是手机上唯一的返回入口，
+         桌面靠 .tabs{display:none} 收掉，不受影响 -->
+    <nav class="tabs" aria-label="切换区域">
+      <button type="button" :aria-current="pane === 'rail' && state.mainView === 'chat'" @click="toPane('rail')">会话</button>
+      <button type="button" :aria-current="pane === 'chat' && state.mainView === 'chat'" @click="toPane('chat')">对话</button>
+      <button type="button" :aria-current="pane === 'panel' && state.mainView === 'chat'" @click="showWorkspace">工作区</button>
     </nav>
 
     <ToastLayer />
@@ -153,6 +167,14 @@ onBeforeUnmount(() => {
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100%;
   overflow: hidden;
+  /*
+   * 刘海屏/圆角屏：内容要退到安全区以内，否则左栏顶部的品牌和右栏的标签会被遮住。
+   * 底部那条由 .tabs 自己吃（它就在最下面，padding 长在这里才不会被裁）。
+   * 没有安全区的设备上 env() 全是 0，等于没写。
+   */
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 
 /* ---------------- 主体 ---------------- */
@@ -269,6 +291,12 @@ onBeforeUnmount(() => {
 @media (max-width: 1180px) {
   .main {
     grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  /* 窄屏工作区是整屏，没有分栏可拖；手柄留着只会露一条毛边在左边缘，
+     而且 startDrag 里已经对 ≤1180 直接返回，拖了也没反应 */
+  .resizer {
+    display: none;
   }
 
   .rail,

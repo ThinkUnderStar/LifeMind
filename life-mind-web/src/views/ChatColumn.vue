@@ -1443,6 +1443,21 @@ function autoGrow(event: Event) {
   opacity: 1;
 }
 
+/*
+ * 触摸设备没有悬停：复制 / 重新生成这些操作在手机上永远出不来。
+ * 改成常驻（26px 高的圆钮本来就占着位，只是透明度为 0，不额外撑高消息）。
+ */
+@media (hover: none) {
+  .msg-actions {
+    opacity: 1;
+  }
+
+  .msg-icon {
+    width: 30px;
+    height: 30px;
+  }
+}
+
 .msg-icon {
   display: inline-flex;
   align-items: center;
@@ -1834,7 +1849,16 @@ function autoGrow(event: Event) {
   }
 
   .box {
-    min-height: 64px;
+    /*
+     * 88px 而不是 64px：placeholder 在 390px 宽、16px 字下会折成两行，
+     * 64px 只够 1.3 行，第二行被裁掉一截，正好压在下面的胶囊行上。
+     */
+    min-height: 88px;
+    /*
+     * 必须 ≥16px：iOS Safari 在字号小于 16px 的输入框上聚焦时会自动放大整个页面，
+     * 放大后页头和发送键都跑到屏幕外，用户只能手动缩回去。这一条不是审美问题。
+     */
+    font-size: 16px;
   }
 }
 </style>

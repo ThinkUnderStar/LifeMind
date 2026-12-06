@@ -252,6 +252,34 @@ const soon = computed(() =>
   background: var(--alert-soft);
 }
 
+/*
+ * 触摸设备没有悬停：非活动页签的 × 靠 .tab:hover 才可见，手机上等于关不掉标签页。
+ * 这里让 × 常驻并撑到 28px，＋ 撑到 36px——16px 的 × 在手机上点不中。
+ */
+@media (hover: none) {
+  .tab:not([data-active='true']) .tab-close {
+    visibility: visible;
+  }
+
+  .tab-close {
+    width: 28px;
+    height: 28px;
+    font-size: 15px;
+  }
+
+  .tab-new {
+    width: 36px;
+    height: 36px;
+  }
+
+  /* 手机上一次只看得见两三个页签，把单个页签收窄，多留一个出来 */
+  .tab {
+    max-width: 132px;
+    padding: 0 6px 0 10px;
+    gap: 5px;
+  }
+}
+
 .tab-new {
   display: inline-flex;
   align-items: center;

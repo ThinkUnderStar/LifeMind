@@ -771,6 +771,33 @@ function whenOf(raw: string | null): string {
   color: var(--alert);
 }
 
+/*
+ * 触摸设备没有悬停：会话行的「归档 / 重命名 / 删除」原来靠 enterRow 的悬停意图
+ * 才显形，手机上永远出不来，等于没法管理会话。这里让按钮常驻、时间让位，
+ * 顺便把 24px 的图标撑到 32px——那个尺寸在手机上点不中。
+ * 用 (hover: none) 而不是宽度断点：窄窗口的桌面浏览器仍有鼠标，不该跟着变。
+ */
+@media (hover: none) {
+  .ops {
+    flex: 0 0 76px;
+  }
+
+  .when {
+    opacity: 0;
+  }
+
+  .acts {
+    opacity: 1;
+    pointer-events: auto;
+    right: 8px;
+  }
+
+  .acts button {
+    width: 32px;
+    height: 32px;
+  }
+}
+
 /* 改名输入框直接长在行里：高度与 .open 一致，改名时列表不跳 */
 .rename {
   flex: 1;

@@ -101,9 +101,11 @@ onUnmounted(() => activeTl?.kill())
   top: var(--s4);
   left: 50%;
   /* 600px：一段两三句的提醒基本一行写完，长文案也只折两行；
-     再宽会横跨整个对话区，和正文抢视线 */
-  width: 600px;
-  margin-left: -300px;
+     再宽会横跨整个对话区，和正文抢视线。
+     窄屏必须跟着视口收——固定 600px 在 390 的屏幕上两边各溢出 100px 以上。
+     居中仍用负 margin 而不是 translateX：GSAP 入场要拿 transform 做位移，会互相覆盖 */
+  width: min(600px, calc(100vw - 2 * var(--s4)));
+  margin-left: calc(min(600px, calc(100vw - 2 * var(--s4))) / -2);
   padding: var(--s4);
   border: 1px solid var(--rule);
   border-radius: var(--r-lg);

@@ -484,6 +484,40 @@ watch(() => props.epoch, () => void load(true), { immediate: true })
   color: var(--alert);
 }
 
+/*
+ * 触摸设备没有悬停：删除按钮常驻，并把点击区撑到 30px。
+ * 用 (hover: none) 而不是宽度断点——窄窗口的桌面浏览器仍有鼠标，不该跟着变。
+ */
+@media (hover: none) {
+  .row {
+    grid-template-columns: 40px 12px minmax(0, 1fr) 30px;
+  }
+
+  /* 批量模式多一列勾选，特异性比 .row 高，要单独再写一遍 */
+  .list[data-pick='true'] .row {
+    grid-template-columns: 18px 40px 12px minmax(0, 1fr) 30px;
+  }
+
+  .kill-space {
+    width: 30px;
+  }
+
+  .kill {
+    opacity: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    margin: -6px 0 -6px -2px;
+  }
+
+  /* 标题写满时右边界正好顶到删除钮，中间零间隙，看起来像被压住 */
+  .content {
+    padding-right: var(--s2);
+  }
+}
+
 .more {
   margin-top: var(--s4);
   width: 100%;

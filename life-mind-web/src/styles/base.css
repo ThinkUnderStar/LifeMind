@@ -13,6 +13,12 @@ html,
 body,
 #app {
   height: 100%;
+  /*
+   * 移动浏览器地址栏收起/展开时，100% 会跟着可视区跳一截，底部输入框被顶出屏幕。
+   * dvh 取的是「动态可视视口」，高度稳定；不认这个单位的浏览器忽略这一行，退回 100%。
+   * 桌面下 dvh 就等于 vh，没有副作用。
+   */
+  height: 100dvh;
 }
 
 body {
@@ -250,4 +256,25 @@ input[type='number']::-webkit-outer-spin-button,
 input[type='number']::-webkit-inner-spin-button {
   -webkit-appearance: none;
   margin: 0;
+}
+
+/*
+ * iOS Safari 在字号 < 16px 的输入框上聚焦时会自动放大整个页面，放大后页头
+ * 和发送键都跑到屏幕外，用户得手动缩回来。这一条只为挡这个行为，不是排版偏好。
+ *
+ * 放在全局而不是各个组件里：表单、改名、搜索、账单内联输入都要挡，
+ * 逐个改必然漏。复选框、单选框不受这条影响，也放大不了页面。
+ */
+@media (max-width: 720px) {
+  input[type='text'],
+  input[type='search'],
+  input[type='password'],
+  input[type='tel'],
+  input[type='email'],
+  input[type='url'],
+  input[type='number'],
+  input:not([type]),
+  textarea {
+    font-size: 16px;
+  }
 }

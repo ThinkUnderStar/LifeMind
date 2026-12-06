@@ -548,4 +548,58 @@ button.open:hover .title {
 .todo[data-overdue='true'] .sub {
   color: var(--warn-strong);
 }
+
+/*
+ * 触摸设备没有悬停：上面那套「悬停才露出删除」在这里等于没有删除入口。
+ * 改成常驻，并把列宽和点击区一起放大——19px 的 × 在手机上基本点不中。
+ * 用 (hover: none) 而不是宽度断点：这是输入方式的问题，不是屏幕宽窄的问题
+ * （窄窗口的桌面浏览器仍然有鼠标，不该被改）。
+ *
+ * 必须写在文件最后：.slot/.todo/.check 的原规则在上面，同特异性下后写的才生效。
+ */
+@media (hover: none) {
+  .slot {
+    grid-template-columns: 44px 12px minmax(0, 1fr) 20px 30px;
+  }
+
+  /* 竖线的 left 是「时刻列宽 + 圆点左移 + 半径」算出来的死值，上面把时刻列
+     从 52 收到 44 之后必须跟着改，否则线会偏在圆点右边 7.5px */
+  .axis::before {
+    left: calc(44px + 2px + 3.5px);
+  }
+
+  .todo {
+    grid-template-columns: 18px minmax(0, 1fr) 30px;
+  }
+
+  .kill {
+    opacity: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    margin: -6px 0 -6px -2px;
+  }
+
+  /* 勾选同样只有 11px，一起放大到能点中；勾的形状要跟着挪，
+     否则 3×6 的小勾会贴在圆的左上角 */
+  .check {
+    width: 18px;
+    height: 18px;
+    margin-top: 1px;
+    justify-self: center;
+  }
+
+  /* 标题写满时右边界正好顶到勾的左边界，中间零间隙，看起来像被勾压住。
+     留 8px 出来，换行位置也跟着提前一格 */
+  .content {
+    padding-right: var(--s2);
+  }
+
+  .check[data-on='true']::after {
+    left: 6px;
+    top: 3px;
+  }
+}
 </style>
