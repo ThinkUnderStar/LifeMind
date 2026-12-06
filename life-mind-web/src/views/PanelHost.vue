@@ -10,24 +10,30 @@ import { computed } from 'vue'
 import {
   addWorkspacePage,
   closeWorkspacePage,
+  openKnowledgePage,
   openPluginHere,
   selectWorkspacePage,
   state,
 } from '../core/store'
 import type { WorkspacePage } from '../core/types'
 import { PLUGIN_MANIFESTS, resolvePlugin } from '../core/plugin-registry'
+import KnowledgePanel from '../plugins/kb/KnowledgePanel.vue'
 import ChevronIcon from '../components/ChevronIcon.vue'
 import UiIcon from '../components/UiIcon.vue'
 import type { ICON_PATHS } from '../core/icons'
 
 const current = computed(() => state.workspacePages.find((p) => p.key === state.workspacePage))
+const isKbPage = computed(() => current.value?.kind === 'kb')
 const manifest = computed(() =>
-  current.value?.pluginKey ? resolvePlugin(current.value.pluginKey) : undefined,
+  current.value?.kind === 'plugin' && current.value.pluginKey
+    ? resolvePlugin(current.value.pluginKey)
+    : undefined,
 )
 
 type IconName = keyof typeof ICON_PATHS
 
 function iconOf(page: WorkspacePage): IconName {
+  if (page.kind === 'kb') return 'copy'
   return page.pluginKey ? (resolvePlugin(page.pluginKey)?.icon ?? 'apps') : 'apps'
 }
 
@@ -89,32 +95,56 @@ const soon = computed(() =>
     </nav>
 
     <div class="content">
-      <component :is="manifest.panel" v-if="manifest" :key="state.workspacePage" />
+      <KnowledgePanel v-if="isKbPage" :key="`kb-${state.sessionId ?? 0}`" />
+      <component :is="manifest.panel" v-else-if="manifest" :key="state.workspacePage" />
 
       <div v-else class="blank">
         <div class="intro">
           <h2>工作区</h2>
-          <p>这里只列出已绑定的服务。要绑定或解绑，去左侧的插件服务库。</p>
+          <p>下面只列已绑定的服务，绑定或解绑去左侧插件服务库。知识库不是插件，跟着当前会话走。</p>
         </div>
+
+        <!-- 知识库不是插件服务，所以不放进下面的 entries（那批来自插件清单、可启停）。
+             形态也刻意不同：插件是「可启停的服务卡片」，这里是一条跟着会话走的资料带——
+             左侧竖线 + 无边框，一眼就能看出它不是同一类东西 -->
+        <section class="kb-strip">
+          <span class="group-label">本会话资料</span>
+          <button class="kb-open" type="button" title="打开本会话的知识库" @click="openKnowledgePage()">
+            <span class="kb-mark">
+              <UiIcon name="list" :size="16" />
+            </span>
+            <span class="kb-body">
+              <span class="kb-line">
+                <strong>知识库</strong>
+                <em>跟随本会话</em>
+              </span>
+              <span class="kb-desc">本会话上传的资料，可直接在对话里问</span>
+            </span>
+            <span class="kb-go">打开<ChevronIcon :size="13" /></span>
+          </button>
+        </section>
 
         <div v-if="!entries.length" class="none">
           还没有绑定任何服务。去插件服务库绑定一个，它就会出现在这里。
         </div>
 
-        <div class="cards">
-          <div v-for="item in entries" :key="item.key" class="card">
-            <button class="open" type="button" :title="`打开${item.name}`" @click="openPluginHere(item.key)">
-              <span class="card-icon">
-                <UiIcon :name="item.icon" :size="17" />
-              </span>
-              <span class="card-text">
-                <strong>{{ item.name }}</strong>
-                <span class="desc">{{ item.desc }}</span>
-              </span>
-              <span class="state">打开<ChevronIcon :size="13" /></span>
-            </button>
+        <section v-else class="plugins">
+          <span class="group-label">已绑定服务</span>
+          <div class="cards">
+            <div v-for="item in entries" :key="item.key" class="card">
+              <button class="open" type="button" :title="`打开${item.name}`" @click="openPluginHere(item.key)">
+                <span class="card-icon">
+                  <UiIcon :name="item.icon" :size="17" />
+                </span>
+                <span class="card-text">
+                  <strong>{{ item.name }}</strong>
+                  <span class="desc">{{ item.desc }}</span>
+                </span>
+                <span class="state">打开<ChevronIcon :size="13" /></span>
+              </button>
+            </div>
           </div>
-        </div>
+        </section>
 
         <p v-if="soon.length" class="soon">即将开放：{{ soon.join('、') }}</p>
       </div>
@@ -268,27 +298,160 @@ const soon = computed(() =>
   color: var(--muted);
 }
 
-/* 插件入口是横着的长条，不是方块：图标 | 名称+说明 | 打开，右侧另挂启停开关 */
+/* 插件入口是横着的长条，不是方块：图标 | 名称+说明 | 打开 */
 .cards {
   display: grid;
   gap: var(--s2);
+}
+
+/* 分组小标题：知识库那块叫「本会话资料」，插件那块叫「已绑定服务」，
+   先把「两类东西」说清楚，再靠形态拉开差别 */
+.group-label {
+  display: block;
+  margin-bottom: var(--s2);
+  font-size: 11px;
+  line-height: 1.6;
+  letter-spacing: 0.08em;
+  color: var(--muted-soft);
+}
+
+.plugins {
   margin-top: var(--s5);
 }
 
+/* —— 知识库：资料带，不是卡片 ——
+   左侧 2px 竖线 + 无边框 + 浅底，和下面那些描边卡片一眼分得开；
+   悬浮时竖线变主色、整条轻微右移，动静都不大，但和卡片的浮起明显不同 */
+.kb-strip {
+  margin-top: var(--s5);
+}
+
+.kb-open {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 14px 11px 12px;
+  border: 0;
+  border-left: 2px solid var(--signal-line);
+  border-radius: 0 var(--r-md) var(--r-md) 0;
+  background: var(--signal-soft);
+  text-align: left;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease),
+    padding-left var(--dur) var(--ease);
+}
+
+.kb-open:hover {
+  border-left-color: var(--signal);
+  background: var(--paper-raised);
+  padding-left: 16px;
+}
+
+.kb-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--signal);
+}
+
+.kb-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.kb-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kb-line strong {
+  font-size: var(--t-sm);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* 「跟随本会话」这枚小签是知识库与插件最直接的区别：插件跟着账号走，它跟着会话走 */
+.kb-line em {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border: 1px solid var(--signal-line);
+  border-radius: var(--r-pill);
+  font-style: normal;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--signal);
+}
+
+.kb-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+
+.kb-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  font-size: var(--t-xs);
+  color: var(--signal);
+}
+
+.kb-go svg,
+.state svg {
+  transition: transform var(--dur) var(--ease);
+}
+
+.kb-open:hover .kb-go svg,
+.card:hover .state svg {
+  transform: translateX(3px);
+}
+
+/* —— 插件卡片 ——
+   悬浮三件事同时发生：整块抬起 2px、左侧主色竖条从中间展开、图标块翻成实心。
+   都用 transform / 颜色过渡，不碰布局，所以不会带着下面的卡片一起抖 */
 .card {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
+  overflow: hidden;
   padding-right: 10px;
   border: 1px solid var(--rule);
   border-radius: var(--r-lg);
-  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease),
-    opacity var(--dur) var(--ease);
+  transition: transform var(--dur) var(--ease), border-color var(--dur) var(--ease),
+    background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+
+.card::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: var(--signal);
+  transform: scaleY(0);
+  transition: transform var(--dur) var(--ease);
 }
 
 .card:hover {
+  transform: translateY(-2px);
   border-color: var(--signal-line);
-  background: var(--signal-soft);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-pop);
+}
+
+.card:hover::before {
+  transform: scaleY(1);
 }
 
 .open {
@@ -311,6 +474,15 @@ const soon = computed(() =>
   border-radius: var(--r-md);
   background: var(--signal-soft);
   color: var(--signal);
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+/* 图标块翻成实心并轻微倾斜：比整块变色更有「被指到」的手感 */
+.card:hover .card-icon {
+  background: var(--signal);
+  color: var(--on-signal);
+  transform: rotate(-4deg) scale(1.05);
 }
 
 .card-text {

@@ -102,7 +102,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="shell" :data-pane="pane">
     <!-- 左栏是全局导航，五个顶层视图都留着它，才能在独立页里切回对话 -->
-    <div class="main" :style="mainStyle" :data-view="state.mainView">
+    <div class="main" :style="mainStyle" :data-view="state.mainView" :data-dragging="dragging">
       <SessionRail class="rail" />
 
       <!-- 中间列：清空记录 / 工作区只属于对话，独立页不占这一行 -->
@@ -157,10 +157,32 @@ onBeforeUnmount(() => {
 
 /* ---------------- 主体 ---------------- */
 
+/*
+ * 行高必须写成 minmax(0, 1fr)，不能留给 auto。
+ *
+ * grid 的隐式行是 auto，而行高由「该行 item 的 min-content」决定；grid item 的
+ * min-height 默认又是 auto，于是链条变成：面板内容多高 → .panel-slot 多高 →
+ * 整行多高。.main 的 overflow:hidden 只裁掉溢出部分，**裁不住行高本身**——
+ * 同一行的 .center 和 .rail 会被一起拉高，对话列的输入框被推到几千像素以外，
+ * 面板自己的 .body 因为 clientHeight 等于内容高度，反而滚不动了。
+ *
+ * 这一条把行高锁死在容器内，配合下面 .panel-slot 的 min-height:0 断开传递。
+ */
 .main {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
+  /*
+   * 工作区开合靠列宽从 0 长到 N（或收回去），过渡写在这里而不是给面板本身做位移：
+   * 面板是被列宽「让」出来的，跟手的是分栏线，视觉上才是抽屉拉开而不是浮层飘入。
+   * 拖拽手柄期间必须关掉——指针已经在拖、宽度还追着动画跑，手感会发飘。
+   */
+  transition: grid-template-columns calc(var(--dur) * 1.7) var(--ease);
+}
+
+.main[data-dragging='true'] {
+  transition: none;
 }
 
 .view {
@@ -183,10 +205,27 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
+/* 面板槽是 grid item：不显式给 min-height:0 的话默认 auto，
+   内容一长就把整行撑高（详见上面 .main 的注释） */
 .panel-slot {
   position: relative;
   display: flex;
   min-width: 0;
+  min-height: 0;
+  /* 挂载时内容淡入 + 右移 10px：宽度由列宽过渡带着展开，这里只补内容层，
+     否则面板会在 0 宽的容器里「啪」一下整块出现 */
+  animation: panel-in calc(var(--dur) * 1.7) var(--ease) both;
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .panel {

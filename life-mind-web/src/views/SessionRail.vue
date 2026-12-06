@@ -364,54 +364,58 @@ function whenOf(raw: string | null): string {
         <span class="me-name">{{ state.account || '已登录' }}</span>
       </button>
 
-      <div v-if="accountOpen" class="me-pop">
-        <div class="me-pop-head">
-          <span class="me-avatar large">{{ initial }}</span>
-          <span class="me-pop-id">{{ state.account || '已登录' }}</span>
+      <Transition name="pop">
+        <div v-if="accountOpen" class="me-pop">
+          <div class="me-pop-head">
+            <span class="me-avatar large">{{ initial }}</span>
+            <span class="me-pop-id">{{ state.account || '已登录' }}</span>
+          </div>
+
+          <!-- 主题色收成一条入口，点开再弹子菜单，不让三个色块平铺占满账号菜单 -->
+          <button
+            class="me-pop-item has-sub"
+            type="button"
+            :aria-expanded="themeOpen"
+            @click="themeOpen = !themeOpen"
+          >
+            <span class="swatch" :style="{ background: THEMES.find((t) => t.key === theme)?.color }"></span>
+            <span>主题色</span>
+            <span class="sub-current">{{ THEMES.find((t) => t.key === theme)?.name }}</span>
+            <ChevronIcon dir="right" :size="13" />
+          </button>
+
+          <button
+            class="me-pop-item"
+            type="button"
+            :data-on="state.mainView === 'profile'"
+            @click="goProfile"
+          >个人主页</button>
+          <button class="me-pop-item danger" type="button" @click="doLogout">退出登录</button>
         </div>
-
-        <!-- 主题色收成一条入口，点开再弹子菜单，不让三个色块平铺占满账号菜单 -->
-        <button
-          class="me-pop-item has-sub"
-          type="button"
-          :aria-expanded="themeOpen"
-          @click="themeOpen = !themeOpen"
-        >
-          <span class="swatch" :style="{ background: THEMES.find((t) => t.key === theme)?.color }"></span>
-          <span>主题色</span>
-          <span class="sub-current">{{ THEMES.find((t) => t.key === theme)?.name }}</span>
-          <ChevronIcon dir="right" :size="13" />
-        </button>
-
-        <button
-          class="me-pop-item"
-          type="button"
-          :data-on="state.mainView === 'profile'"
-          @click="goProfile"
-        >个人主页</button>
-        <button class="me-pop-item danger" type="button" @click="doLogout">退出登录</button>
-      </div>
+      </Transition>
 
       <!-- 主题色子菜单：从账号菜单右侧弹出，选完两层的关掉 -->
-      <div v-if="accountOpen && themeOpen" class="theme-menu" role="menu" aria-label="主题色">
-        <button class="theme-menu-back" type="button" @click="themeOpen = false">
-          <ChevronIcon dir="left" :size="13" />主题色
-        </button>
-        <button
-          v-for="item in THEMES"
-          :key="item.key"
-          class="theme-menu-item"
-          type="button"
-          role="menuitemradio"
-          :aria-checked="theme === item.key"
-          :data-on="theme === item.key"
-          @click="chooseTheme(item.key)"
-        >
-          <span class="swatch" :style="{ background: item.color }"></span>
-          <span class="theme-menu-name">{{ item.name }}</span>
-          <UiIcon v-if="theme === item.key" name="check" :size="14" />
-        </button>
-      </div>
+      <Transition name="pop-side">
+        <div v-if="accountOpen && themeOpen" class="theme-menu" role="menu" aria-label="主题色">
+          <button class="theme-menu-back" type="button" @click="themeOpen = false">
+            <ChevronIcon dir="left" :size="13" />主题色
+          </button>
+          <button
+            v-for="item in THEMES"
+            :key="item.key"
+            class="theme-menu-item"
+            type="button"
+            role="menuitemradio"
+            :aria-checked="theme === item.key"
+            :data-on="theme === item.key"
+            @click="chooseTheme(item.key)"
+          >
+            <span class="swatch" :style="{ background: item.color }"></span>
+            <span class="theme-menu-name">{{ item.name }}</span>
+            <UiIcon v-if="theme === item.key" name="check" :size="14" />
+          </button>
+        </div>
+      </Transition>
     </div>
   </aside>
 </template>
@@ -851,6 +855,25 @@ function whenOf(raw: string | null): string {
   border-radius: var(--r-md);
   background: var(--paper-raised);
   box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+  /* 从账号条那一角长出来：位移只有 6px，菜单离触发点本来就近，
+     再大就成了「飞进来」；scale 到 .98 是为了给它一点「弹出来」的体积感 */
+  transform-origin: left bottom;
+}
+
+.pop-enter-active,
+.pop-leave-active {
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+/* 关比开快：走的时候不该让人等 */
+.pop-leave-active {
+  transition-duration: calc(var(--dur) * 0.7);
+}
+
+.pop-enter-from,
+.pop-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.98);
 }
 
 .me-pop-head {
@@ -908,6 +931,24 @@ function whenOf(raw: string | null): string {
   border-radius: var(--r-md);
   background: var(--paper-raised);
   box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+  /* 从左侧那条边推开：方向要和它出现的位置一致（在账号菜单右边），
+     从下方弹会让人以为它是新的一层而不是上一层的延伸 */
+  transform-origin: left bottom;
+}
+
+.pop-side-enter-active,
+.pop-side-leave-active {
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+.pop-side-leave-active {
+  transition-duration: calc(var(--dur) * 0.7);
+}
+
+.pop-side-enter-from,
+.pop-side-leave-to {
+  opacity: 0;
+  transform: translateX(-6px) scale(0.98);
 }
 
 .theme-menu-back {
