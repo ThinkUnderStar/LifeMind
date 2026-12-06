@@ -25,6 +25,9 @@ class ConversationDto(BaseModel):
     id: int = Field(description="会话ID，同时是 LangGraph 的 thread_id")
     title: str = Field(description="会话标题")
     status: int = Field(description="0-正常 1-已归档")
+    # 上一轮估算的上下文 token 数，前端按 8000（压缩点 4000 × 2）展示占用；
+    # 展示字段，不精确，也不代表模型真实窗口用量。
+    context_tokens: int = Field(default=0, description="上一轮估算的上下文 token 数")
     create_time: Optional[datetime] = Field(default=None, description="创建时间")
     update_time: Optional[datetime] = Field(default=None, description="最后更新时间")
 

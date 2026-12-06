@@ -47,6 +47,26 @@ function pickMode(value: ChatMode) {
   modeOpen.value = false
 }
 
+/**
+ * 上下文占用（展示用近似值）：分母固定为压缩点 4000 的两倍。
+ * 数据源是会话列表接口回传的 conversation.context_tokens，每轮结束由 agent 回写；
+ * 从 state.sessions 按当前会话取，切会话自然跟着换，不需要额外接口。
+ */
+const CONTEXT_DISPLAY_MAX = 8000
+const contextTokens = computed(() =>
+  state.sessions.find((s) => s.id === state.sessionId)?.context_tokens ?? 0,
+)
+const contextRatio = computed(() =>
+  Math.min(1, Math.max(0, contextTokens.value / CONTEXT_DISPLAY_MAX)),
+)
+const contextPercent = computed(() => Math.round(contextRatio.value * 100))
+const contextPercentText = computed(() => (contextRatio.value * 100).toFixed(1))
+
+/** 悬浮提示里按 K 显示，和常见 IDE 的用量提示一致 */
+function formatK(n: number): string {
+  return `${(n / 1000).toFixed(1)}K`
+}
+
 function onDocPointerDown(event: PointerEvent) {
   const target = event.target as Node
   if (permOpen.value && !permEl.value?.contains(target)) permOpen.value = false
@@ -739,6 +759,19 @@ function autoGrow(event: Event) {
                 </button>
               </div>
             </div>
+
+            <!-- 上下文占用：常驻小圆环，悬浮展开用量提示；分母 = 压缩点 4000 × 2 -->
+            <div class="context-meter" :data-warn="contextPercent >= 80">
+              <span
+                class="context-ring"
+                role="img"
+                :aria-label="`上下文已使用 ${contextPercentText}%`"
+                :style="{ '--used': (contextRatio * 100) + '%' }"
+              ></span>
+              <span class="context-tip" role="tooltip">
+                {{ contextPercentText }}% · {{ formatK(contextTokens) }} / {{ formatK(CONTEXT_DISPLAY_MAX) }} 上下文已使用
+              </span>
+            </div>
           </div>
 
           <!-- 流式中已经打了字：同一颗钮改成「中断并发送」，点一下先停再发 -->
@@ -1219,6 +1252,64 @@ function autoGrow(event: Event) {
 
 .left-ops .btn-text:hover:not(:disabled) {
   color: var(--ink);
+}
+
+/* 上下文占用：常驻小圆环；悬浮时在上方弹出用量提示（仿 IDE 的 token 指示器） */
+.context-meter {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  white-space: nowrap;
+  cursor: default;
+}
+.context-ring {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: conic-gradient(currentColor var(--used), var(--paper-sunken) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 0);
+  transition: transform 0.18s ease;
+}
+.context-meter:hover .context-ring {
+  transform: scale(1.08);
+}
+.context-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 9px);
+  z-index: 30;
+  padding: 6px 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-lg);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink);
+  line-height: 1.4;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 4px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.context-tip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: var(--paper-raised);
+}
+.context-meter:hover .context-tip {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+.context-meter[data-warn='true'] {
+  color: var(--alert);
 }
 
 /* 联网开关：关着是一枚安静的描边胶囊，开启后实心反白——一眼能看出这轮会不会上网 */

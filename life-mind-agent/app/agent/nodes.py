@@ -47,7 +47,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt, Command
 from pymilvus import CollectionSchema, DataType, FieldSchema
 from pymilvus.milvus_client import IndexParams
-from sqlalchemy import Select, select
+from sqlalchemy import Select, select, text
 
 from app.agent.prompts import (
     GATE_CARE_PROMPT,
@@ -68,7 +68,6 @@ from app.db.mysql.entities import AgentTaskEntity, ConversationEntity
 from app.db.mysql.session import session_scope
 from app.db.postgresql.session import get_store
 from app.db.redis.client import get_redis_client
-from app.rag import rag_flow
 from app.rag.document_processor import llm_memory_processor
 from app.rag.embedding import embedding_docs
 from app.rag.vector_store import vector_store
@@ -77,7 +76,12 @@ from app.services.v1.session_service import DEFAULT_SESSION_TITLE, derive_title
 from app.util.any_to_str import user_memories_to_str, task_list_to_str, \
     task_list_to_executor_prompt, task_list_to_interrupted_str
 
-from app.agent.tools import save_user_memory, update_tasks, recall_memory, web_search, USER_MEMORY_NAMESPACE
+from app.agent.tools import (
+    describe_user_memory_delete,
+    save_user_memory,
+    update_tasks,
+    USER_MEMORY_NAMESPACE,
+)
 from app.agent.service_catalog import describe_tool_target, find_tool, is_plugin_enabled, \
     is_sensitive_tool, plugin_of_tool, PLUGIN_TOOLS
 from app.agent.plugin_board import render_plugin_board
@@ -773,7 +777,7 @@ async def run_tool(state: State, config: RunnableConfig) -> Dict:
             continue
 
         # ==============================================================================
-        # 其余工具：内置只读工具与服务插件工具共用这一条路径
+        # 其余工具：内置只读/删除记忆工具与服务插件工具共用这一条路径
         tool = find_tool(tool_name)
         if tool is None:
             messages.append(ToolMessage(tool_call_id=tool_id, content="工具库中并没有你想调用的工具"))
@@ -1414,13 +1418,18 @@ async def approval_gate(state: State, config: RunnableConfig) -> Dict:
             continue
 
         # ==============================================================================
-        # 服务插件工具：通用确认。不给 edit —— 改参数是「让模型重做一次」的语义，
+        # 服务插件工具 + 删除用户记忆：通用确认。不给 edit —— 改参数是「让模型重做一次」的语义，
         # 和「改一句要记住的话」不是一回事，硬做成 edit 只会让用户以为能直接改库
         #
-        # details 是插件按 id 只读回查的几行人话（标题/时间/金额）：
+        # details 是执行前只读回查的几行人话（插件按 id 查标题/时间/金额，
+        # 删除记忆查将被删掉的原文）：
         # 「删除一条事项 / 条目 143」这种卡片用户没法判断自己批准的是什么，
         # 把要动的对象摆到参数上面，用户才敢点同意。查不到时为空，卡片退回原样。
-        details = await describe_tool_target(tool_name, tool_args, config)
+        if tool_name == "delete_user_memory":
+            # 内置工具不走插件回查，但同样要在卡片上摆出「到底删哪几条」
+            details = await describe_user_memory_delete(tool_args.get("content", ""), config)
+        else:
+            details = await describe_tool_target(tool_name, tool_args, config)
         payload = {
             "question": _describe_tool_call(tool_name, tool_args),
             "options": ["approve", "reject"],
@@ -1636,7 +1645,30 @@ async def interrupt_graph_node(state: State, config: RunnableConfig) -> Dict:
 CONVERSATION_MAX_TOKENS = 4000
 
 
-async def compress_conversation(state: State) -> Dict:
+async def _record_context_tokens(config: RunnableConfig, tokens: int) -> None:
+    """把本轮估算的上下文 token 数写回 conversation，供前端展示压缩进度。
+
+    展示用字段，写失败不能影响对话主流程。直接走 Core UPDATE，不触发 ORM
+    update_time 的 onupdate，免得「只回写一个数字」也把会话排序顶到最前。
+    """
+    configurable = (config or {}).get("configurable") or {}
+    cid = configurable.get("conversation_id") or configurable.get("thread_id")
+    if cid is None:
+        return
+    try:
+        async with session_scope() as db:
+            await db.execute(
+                text("UPDATE conversation SET context_tokens = :tokens WHERE id = :cid"),
+                {"tokens": int(tokens), "cid": int(cid)},
+            )
+            await db.commit()
+    except (ValueError, TypeError):
+        logger.warning("上下文 token 数回写跳过：conversation_id=%r", cid)
+    except Exception:
+        logger.warning("上下文 token 数回写失败：conversation_id=%s", cid, exc_info=True)
+
+
+async def compress_conversation(state: State, config: RunnableConfig) -> Dict:
     """按 token 阈值压缩主 messages：只删 PG checkpoint 里的旧消息副本。
 
     位置：全路径末端（save_ai_session_memory 之后、END 之前），纯聊天 / 违规 /
@@ -1648,8 +1680,9 @@ async def compress_conversation(state: State) -> Dict:
        多一个失败点），要么要加 State 新字段 + 系统提示词第三占位符 + N6 渲染；
        而本会话较早片段可从 Milvus 按需捞回（任务链的 recall_memory 工具），数据并不丢，
        缺的只是一段连贯梗概，不值得为此扩大改动面。
-    2. 零副作用：不写库、不调模型、不 interrupt，也绝不返回 task_list / has_tasks
-       等任务态字段（压缩节点不负责重置任务状态）。
+    2. 除回写 conversation.context_tokens 这个展示字段外零副作用：不调模型、不
+       interrupt，也绝不返回 task_list / has_tasks 等任务态字段（压缩节点不负责
+       重置任务状态）。展示字段写失败只记日志，不能影响这一轮对话。
     3. 项目恒一条 SystemMessage：include_system=True 保留它，且按 id 差集删除，
        双保险保住 messages[0]；start_on="human" 保证裁剪后从用户消息开始。
     4. 只删 checkpoint 的 messages 副本，MySQL chat_message（展示层）与 Milvus
@@ -1673,54 +1706,59 @@ async def compress_conversation(state: State) -> Dict:
              否则返回 {"messages": [RemoveMessage, ...]}，只删被裁掉的旧消息
     """
     messages = state.messages
+    result: Dict = {}
+    total_tokens = count_tokens_approximately(messages) if messages else 0
+
     if not messages:
+        await _record_context_tokens(config, total_tokens)
         return {}
 
     # 防御：主 messages 一旦混入工具流水就不压，避免把成对的消息拆开
     if any(isinstance(m, ToolMessage) or getattr(m, "tool_calls", None) for m in messages):
         logger.warning("主 messages 含工具流水，跳过本轮压缩，避免拆散 tool_calls / ToolMessage")
+        await _record_context_tokens(config, total_tokens)
         return {}
 
-    total_tokens = count_tokens_approximately(messages)
-    if total_tokens <= CONVERSATION_MAX_TOKENS:
-        return {}
+    if total_tokens > CONVERSATION_MAX_TOKENS:
+        try:
+            kept = trim_messages(
+                messages,
+                max_tokens=CONVERSATION_MAX_TOKENS,
+                strategy="last",
+                token_counter=count_tokens_approximately,
+                include_system=True,
+                start_on="human",
+                allow_partial=False,
+            )
+        except (ValueError, TypeError) as exc:
+            logger.warning("对话压缩无法安全裁剪，本轮跳过：%s", exc)
+            await _record_context_tokens(config, total_tokens)
+            return result
 
-    try:
-        kept = trim_messages(
-            messages,
-            max_tokens=CONVERSATION_MAX_TOKENS,
-            strategy="last",
-            token_counter=count_tokens_approximately,
-            include_system=True,
-            start_on="human",
-            allow_partial=False,
-        )
-    except (ValueError, TypeError) as exc:
-        logger.warning("对话压缩无法安全裁剪，本轮跳过：%s", exc)
-        return {}
+        # 裁剪结果必须留下本轮最近一条消息，且至少还要有用户消息。
+        # 否则说明阈值太小 / 单条消息超长，压下去会丢掉用户刚说的话，整轮放弃。
+        last_id = getattr(messages[-1], "id", None)
+        if last_id and not any(getattr(m, "id", None) == last_id for m in kept):
+            logger.warning("裁剪会删掉本轮最近一条消息，跳过本轮压缩")
+        elif not any(isinstance(m, HumanMessage) for m in kept):
+            logger.warning("裁剪结果不含用户消息，跳过本轮压缩")
+        else:
+            kept_ids = {m.id for m in kept if getattr(m, "id", None)}
+            to_remove = [
+                RemoveMessage(id=m.id)
+                for m in messages
+                if getattr(m, "id", None) and m.id not in kept_ids
+            ]
+            if to_remove:
+                logger.info(
+                    "对话压缩：%s 条约 %s token → 保留 %s 条，删除 %s 条",
+                    len(messages), total_tokens, len(kept), len(to_remove),
+                )
+                result = {"messages": to_remove}
+                # 展示值取压缩后的量：用户看到的「占用」应与下一轮真正带进模型的上下文一致
+                total_tokens = count_tokens_approximately(kept)
 
-    # 裁剪结果必须留下本轮最近一条消息，且至少还要有用户消息。
-    # 否则说明阈值太小 / 单条消息超长，压下去会丢掉用户刚说的话，整轮放弃。
-    last_id = getattr(messages[-1], "id", None)
-    if last_id and not any(getattr(m, "id", None) == last_id for m in kept):
-        logger.warning("裁剪会删掉本轮最近一条消息，跳过本轮压缩")
-        return {}
-    if not any(isinstance(m, HumanMessage) for m in kept):
-        logger.warning("裁剪结果不含用户消息，跳过本轮压缩")
-        return {}
-
-    kept_ids = {m.id for m in kept if getattr(m, "id", None)}
-    to_remove = [
-        RemoveMessage(id=m.id)
-        for m in messages
-        if getattr(m, "id", None) and m.id not in kept_ids
-    ]
-    if not to_remove:
-        return {}
-
-    logger.info(
-        "对话压缩：%s 条约 %s token → 保留 %s 条，删除 %s 条",
-        len(messages), total_tokens, len(kept), len(to_remove),
-    )
-    return {"messages": to_remove}
+    # 没压、压失败、压成功都记录一次；这个是展示数字，不精确无所谓，但不能缺
+    await _record_context_tokens(config, total_tokens)
+    return result
 

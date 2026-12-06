@@ -48,6 +48,8 @@ export interface Conversation {
   id: number
   title: string
   status: number
+  // 上一轮估算的上下文 token 数；展示用，分母固定 8000（压缩点 4000 × 2）
+  context_tokens: number
   create_time: string | null
   update_time: string | null
 }

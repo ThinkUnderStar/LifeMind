@@ -37,7 +37,7 @@ from app.agent.service_catalog import (
     ui_panel_of,
 )
 from app.client.base import Identity
-from app.db.mysql.entities import AgentTaskEntity, ChatMessageEntity
+from app.db.mysql.entities import AgentTaskEntity, ChatMessageEntity, ConversationEntity
 from app.db.mysql.session import session_scope
 from app.db.postgresql.session import get_saver
 from app.exception.exceptions import BusinessException
@@ -701,7 +701,8 @@ async def clear_conversation_memory_service(user_id: int, conversation_id: int) 
     1. PostgreSQL checkpoint：`adelete_thread` 删掉这条 thread 的所有快照；
     2. Milvus：drop 该会话专属集合，并清掉进程内的「已建表」缓存；
     3. MySQL chat_message：软删，保留归档但不再参与展示与检索；
-    4. MySQL agent_task：软删，避免任务清单从已清空的记忆里"复活"。
+    4. MySQL agent_task：软删，避免任务清单从已清空的记忆里"复活"；
+    5. conversation.context_tokens：归零，否则前端上下文圆环还显示清空前的用量。
 
     不删 conversation 行本身：删会话是另一个接口，两者刻意分开。
 
@@ -739,6 +740,11 @@ async def clear_conversation_memory_service(user_id: int, conversation_id: int) 
                 AgentTaskEntity.deleted == 0,
             )
             .values(deleted=1)
+        )
+        await db.execute(
+            update(ConversationEntity)
+            .where(ConversationEntity.id == conversation_id)
+            .values(context_tokens=0)
         )
         await db.commit()
 

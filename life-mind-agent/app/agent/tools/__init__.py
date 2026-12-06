@@ -21,6 +21,8 @@ from app.agent.tools.agent_tools import (
     USER_MEMORY_MAX_ITEMS,
     USER_MEMORY_NAMESPACE,
     USER_MEMORY_TIME_FORMAT,
+    delete_user_memory,
+    describe_user_memory_delete,
     recall_memory,
     save_user_memory,
     update_tasks,
@@ -76,6 +78,8 @@ __all__ = [
     "USER_MEMORY_MAX_ITEMS",
     # 内置工具对象
     "save_user_memory",
+    "delete_user_memory",
+    "describe_user_memory_delete",
     "update_tasks",
     "recall_memory",
     "web_search",

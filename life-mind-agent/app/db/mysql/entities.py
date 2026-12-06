@@ -1,4 +1,4 @@
-from sqlalchemy import (Column, BigInteger, SmallInteger, String, Text,
+from sqlalchemy import (Column, BigInteger, Integer, SmallInteger, String, Text,
                         DateTime, func, Index)
 
 from app.db.mysql.session import Base
@@ -14,6 +14,10 @@ class ConversationEntity(Base):
     status = Column(SmallInteger, nullable=False, default=0, index=True, comment="0-正常 1-已归档")
     create_time = Column(DateTime, nullable=True, server_default=func.now(), comment="创建时间")
     update_time = Column(DateTime, nullable=True, server_default=func.now(), onupdate=func.now(), comment="更新时间")
+    # 上一轮估算的主对话上下文 token 数（展示用）。由 compress_conversation 每轮回写，
+    # 不是模型真实窗口占用；前端按压缩点 4000 × 2 = 8000 作分母显示进度。
+    context_tokens = Column(Integer, nullable=False, default=0,
+                            comment="上一轮主对话上下文估算 token 数；展示用，越接近 8000 越该压缩")
     deleted = Column(SmallInteger, nullable=False, default=0, comment="0-未删 1-已删")
 
 

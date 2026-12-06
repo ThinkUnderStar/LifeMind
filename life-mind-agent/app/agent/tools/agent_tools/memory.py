@@ -12,6 +12,7 @@ uuid 保证并发生成时不撞 key，时间部分让人能直接看出这条�
 import logging
 import uuid
 from datetime import datetime
+from typing import Any, List, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
@@ -37,6 +38,69 @@ USER_MEMORY_ITEM_MAX_CHARS = 500
 # 不设上限会让提示词无限膨胀。超限后从最旧的开始删，保住最近的记忆。
 USER_MEMORY_MAX_ITEMS = 200
 
+# 传这些值表示「清空该用户全部记忆」。空串也必须算：模型很容易把「全部删掉」
+# 翻译成 content="" 而不是写「全部」，不认就会一条都删不掉。
+DELETE_ALL_MEMORY_TOKENS = frozenset({"", "*", "全部", "所有", "全部记忆"})
+
+# 确认卡上每条最多显示多少字，和 previews.py 的口径一致：够认出是哪条就行
+DELETE_PREVIEW_CHARS = 60
+
+
+def _user_namespace(user_id: Any) -> Tuple[str, str]:
+    return (USER_MEMORY_NAMESPACE, str(user_id))
+
+
+def _memory_text(item: Any) -> str:
+    """从 store 条目里取记忆正文；value 结构坏了也不能让删除流程崩掉。"""
+    value = getattr(item, "value", None)
+    if isinstance(value, dict):
+        text = value.get("data")
+        if isinstance(text, str):
+            return text
+    return "" if value is None else str(value)
+
+
+def _clip_memory(text: str) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= DELETE_PREVIEW_CHARS else flat[:DELETE_PREVIEW_CHARS] + "…"
+
+
+async def _list_user_memories(user_id: Any) -> List[Any]:
+    store = get_store()
+    return await store.asearch(_user_namespace(user_id), limit=USER_MEMORY_MAX_ITEMS)
+
+
+async def describe_user_memory_delete(content: str, config: RunnableConfig) -> List[Tuple[str, str]]:
+    """给确认卡用的只读预览：先告诉用户这次到底要删哪几条。
+
+    和真正的删除共用同一套匹配口径（原文完全一致才删单条），否则卡片上写的是 A、
+    执行时删的是 B，用户点了同意也不知道自己批准了什么。任何异常都交白卷，
+    卡片退回显示原始参数——摘要只是辅助，不能把确认流程卡死。
+    """
+    configurable = (config or {}).get("configurable") or {}
+    user_id = configurable.get("user_id")
+    if user_id is None or user_id == "":
+        return []
+    target = (content or "").strip()
+    try:
+        items = await _list_user_memories(user_id)
+    except Exception:
+        logger.warning("读取用户记忆预览失败：user_id=%s", user_id, exc_info=True)
+        return []
+
+    if target and target not in DELETE_ALL_MEMORY_TOKENS:
+        matched = [item for item in items if _memory_text(item).strip() == target]
+        if not matched:
+            return []
+        return [
+            ("删除范围", "指定记忆"),
+            ("记忆内容", _clip_memory(target)),
+        ]
+
+    rows: List[Tuple[str, str]] = [("删除范围", f"全部 {len(items)} 条用户级长期记忆")]
+    for item in items[:3]:
+        rows.append(("将删除", _clip_memory(_memory_text(item))))
+    return rows
 
 
 @tool(name_or_callable="save_user_memory")
@@ -98,6 +162,57 @@ async def save_user_memory(content: str, config: RunnableConfig) -> str:
 
     logger.info("用户记忆已保存：user_id=%s key=%s content_len=%s", user_id, key, len(fact))
     return f"已记住：{fact}"
+
+
+@tool(name_or_callable="delete_user_memory")
+async def delete_user_memory(content: str, config: RunnableConfig) -> str:
+    """
+    删除用户级长期记忆中保存的内容，跨会话生效，删除后不可恢复。
+
+    什么时候该用：用户明确要求「忘掉 / 删掉 / 清除」已经记住的长期信息，
+    例如「把记住的我失眠那条删掉」「清空你记住的关于我的所有内容」。
+    只是陈述「我最近没那么失眠了」不算删除指令，仍按普通对话处理。
+
+    删除方式：
+    - 传那条记忆的完整原文（从【关于用户的长期记忆】里逐字复制），只删这一条；
+      原文必须完全一致，避免把相似的两条一起删掉。
+    - 传空字符串、'*'、'全部'、'所有' 或 '全部记忆'，清空该用户全部长期记忆。
+
+    这个工具会先弹确认卡，用户点同意才真正删除；被拒绝时不要换个说法重试。
+
+    :param content: 要删除的那条记忆的完整原文；留空表示清空全部长期记忆
+    """
+    configurable = config.get("configurable", {})
+    user_id = configurable.get("user_id")
+    if user_id is None or user_id == "":
+        logger.error("删除用户记忆缺少 user_id，已跳过：configurable=%s", configurable)
+        return "未取到当前用户身份，没有删除任何记忆。"
+
+    target = (content or "").strip()
+    namespace = _user_namespace(user_id)
+    try:
+        store = get_store()
+        items = await _list_user_memories(user_id)
+        if not items:
+            return "当前没有用户级记忆，无需删除。"
+
+        if target and target not in DELETE_ALL_MEMORY_TOKENS:
+            matched = [item for item in items if _memory_text(item).strip() == target]
+            if not matched:
+                sample = "；".join(_clip_memory(_memory_text(item)) for item in items[:5])
+                return f"没有找到完全匹配的记忆，未删除任何内容。当前记忆：{sample or '（空）'}"
+        else:
+            matched = items
+
+        for item in matched:
+            await store.adelete(namespace, item.key)
+    except Exception:
+        logger.error("用户记忆删除失败：user_id=%s", user_id, exc_info=True)
+        return "删除用户记忆失败，请稍后再试。"
+
+    names = "；".join(_clip_memory(_memory_text(item)) for item in matched[:5])
+    logger.info("用户记忆已删除：user_id=%s count=%s", user_id, len(matched))
+    return f"已删除 {len(matched)} 条用户级记忆：{names}"
 
 
 

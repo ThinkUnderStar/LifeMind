@@ -29,7 +29,13 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from langchain_core.tools import BaseTool
 
-from app.agent.tools import recall_memory, save_user_memory, update_tasks, web_search
+from app.agent.tools import (
+    delete_user_memory,
+    recall_memory,
+    save_user_memory,
+    update_tasks,
+    web_search,
+)
 from app.agent.tools.service_tools import PLUGIN_TOOLS, READONLY_TOOL_NAMES, TOOL_PREVIEWS
 
 logger = logging.getLogger(__name__)
@@ -38,16 +44,19 @@ logger = logging.getLogger(__name__)
 # 它们不会出现在前端「插件服务卡」里，命令与工具名保持无前缀。
 BUILTIN_TOOLS: Tuple[BaseTool, ...] = (
     save_user_memory,
+    delete_user_memory,
     update_tasks,
     recall_memory,
     web_search,
 )
 
-# 内置工具里需要人工确认的。只列这一条：其余三个都是只读或纯内部状态操作。
+# 内置工具里需要人工确认的：记忆的写入和删除。
+# 其余三个都是只读或纯内部状态操作。
 # 单独放一个常量而不是和插件工具混在一张表里，是为了让「内置的敏感面」一眼可见——
 # 以后加内置工具时，看这里就知道要不要登记。
 BUILTIN_SENSITIVE_TOOL_NAMES: FrozenSet[str] = frozenset({
     "save_user_memory",
+    "delete_user_memory",
 })
 
 # 内置工具里「耗时长到用户会以为卡住」的那几个，需要往流里推一条进度提示。
