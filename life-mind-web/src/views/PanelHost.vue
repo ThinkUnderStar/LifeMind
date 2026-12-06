@@ -17,6 +17,7 @@ import {
 } from '../core/store'
 import type { WorkspacePage } from '../core/types'
 import { PLUGIN_MANIFESTS, resolvePlugin } from '../core/plugin-registry'
+import { isMobile } from '../core/viewport'
 import KnowledgePanel from '../plugins/kb/KnowledgePanel.vue'
 import ChevronIcon from '../components/ChevronIcon.vue'
 import UiIcon from '../components/UiIcon.vue'
@@ -63,12 +64,36 @@ const soon = computed(() =>
     .map((p) => p.name),
 )
 
+/* ---------------- 移动端：入口列表 ↔ 全屏详情 ---------------- */
+
+/**
+ * 手机上不摆浏览器式标签栏：屏幕只有 390px，标签一多就横滚，
+ * 关页面的小 × 更是难点。改成「列表 → 详情 → 返回」两级，一次只在一页。
+ */
+const detailOpen = computed(() => isKbPage.value || !!manifest.value)
+
+function backToList() {
+  if (state.workspacePage) closeWorkspacePage(state.workspacePage)
+}
+
 </script>
 
 <template>
-  <aside class="workspace">
-    <!-- 浏览器式标签栏：活动页抬起、与下方内容连成一体 -->
-    <nav class="tabbar" aria-label="工作区页面">
+  <aside class="workspace" :data-mobile="isMobile">
+    <!-- 移动端只有一条页头：列表态是「工作区」，详情态多一个返回箭头 -->
+    <header v-if="isMobile" class="m-head">
+      <button
+        v-if="detailOpen"
+        class="m-back"
+        type="button"
+        aria-label="返回工作区"
+        @click="backToList"
+      >‹</button>
+      <span class="m-title">{{ detailOpen ? (current?.label || '工作区') : '工作区' }}</span>
+    </header>
+
+    <!-- 浏览器式标签栏：只有桌面端才有 -->
+    <nav v-if="!isMobile" class="tabbar" aria-label="工作区页面">
       <div class="tabs">
         <button
           v-for="page in state.workspacePages"
@@ -98,7 +123,7 @@ const soon = computed(() =>
       <KnowledgePanel v-if="isKbPage" :key="`kb-${state.sessionId ?? 0}`" />
       <component :is="manifest.panel" v-else-if="manifest" :key="state.workspacePage" />
 
-      <div v-else class="blank">
+      <div v-else class="blank" :data-mobile="isMobile">
         <div class="intro">
           <h2>工作区</h2>
           <p>下面只列已绑定的服务，绑定或解绑去左侧插件服务库。知识库不是插件，跟着当前会话走。</p>
@@ -556,5 +581,64 @@ const soon = computed(() =>
   border-top: 1px solid var(--rule);
   font-size: var(--t-xs);
   color: var(--muted-soft);
+}
+
+/* ================= 移动端版式 ================= */
+
+.m-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  height: 56px;
+  padding: 0 var(--s4) 0 var(--s2);
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper);
+}
+
+.m-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: var(--ink);
+  font-size: 26px;
+  line-height: 1;
+  /* 单书名号箭头字形本身偏右，补 2px 让它在圆里看起来居中 */
+  padding-bottom: 2px;
+}
+
+.m-back:active {
+  background: var(--paper-sunken);
+}
+
+.m-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-lg);
+  font-weight: 500;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 入口列表：页头已经写了「工作区」，桌面那句长说明在手机上只会把卡片挤下去 */
+.blank[data-mobile='true'] {
+  padding: var(--s4);
+}
+
+.blank[data-mobile='true'] .intro {
+  display: none;
+}
+
+.blank[data-mobile='true'] .kb-strip {
+  margin-top: 0;
+}
+
+.blank[data-mobile='true'] .plugins {
+  margin-top: var(--s5);
 }
 </style>

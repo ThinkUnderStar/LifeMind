@@ -7,13 +7,32 @@
  * 只有对话页才渲染这一组；插件库/通知/个人主页等独立页由 AppShell 条件挂载。
  * 清空按钮恒定存在、不隐藏；没有会话、没有消息或正在流式输出时禁用（点不了）。
  */
-import { onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { gsap } from 'gsap'
 import { clearConversation, state, toast, toggleWorkspace } from '../core/store'
+import { isMobile } from '../core/viewport'
 import UiIcon from './UiIcon.vue'
 
 const confirmingClear = ref(false)
 const clearing = ref(false)
+
+/* ---------------- 移动端页头 ---------------- */
+
+/**
+ * 手机上这一行换成页头：左边是当前会话标题，右边一个 ⋯ 收「清空记录」。
+ * 桌面那两枚胶囊在这里是冗余的——「工作区」底部导航已经有，两个入口反而让人犹豫。
+ */
+const menuOpen = ref(false)
+
+const sessionTitle = computed(() => {
+  const found = state.sessions.find((item) => item.id === state.sessionId)
+  return found?.title || (state.sessionId ? '新对话' : 'LifeMind')
+})
+
+function pickClear() {
+  menuOpen.value = false
+  askClear()
+}
 
 /* 动效只负责表现：v-if 的挂载/卸载仍交给 Vue，GSAP 挂在 Transition 的 JS hook 上。
    与 tokens.css:138 的 prefers-reduced-motion 策略对齐——系统要求减少动效时直接 done()。*/
@@ -91,8 +110,31 @@ function onWorkspace() {
 </script>
 
 <template>
+  <!-- 移动端页头：会话标题 + ⋯（清空记录）。工作区交给底部导航 -->
+  <div v-if="isMobile" class="m-top">
+    <span class="m-title">{{ sessionTitle }}</span>
+    <button
+      class="m-more"
+      type="button"
+      aria-label="更多操作"
+      :aria-expanded="menuOpen"
+      @click="menuOpen = !menuOpen"
+    >⋯</button>
+
+    <div v-if="menuOpen" class="m-menu-mask" @click="menuOpen = false"></div>
+    <div v-if="menuOpen" class="m-menu" role="menu">
+      <button
+        class="m-menu-item"
+        type="button"
+        role="menuitem"
+        :disabled="state.sessionId === null || !state.messages.length || state.streaming"
+        @click="pickClear"
+      >清空记录</button>
+    </div>
+  </div>
+
   <!-- 顶部第一行：整行占位，里面只放一个贴右上角的窄条盒子，不压正文 -->
-  <div class="ops-row">
+  <div v-else class="ops-row">
     <div class="ops-box">
       <button
         class="top-op"
@@ -227,5 +269,92 @@ function onWorkspace() {
   justify-content: flex-end;
   gap: var(--s3);
   margin-top: var(--s5);
+}
+
+/* ================= 移动端页头 ================= */
+
+.m-top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex: 0 0 auto;
+  height: 52px;
+  padding: 0 6px 0 var(--s4);
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper);
+}
+
+.m-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-md);
+  font-weight: 500;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.m-more[aria-expanded='true'] {
+  background: var(--paper-sunken);
+  color: var(--ink);
+}
+
+/* 菜单浮在页头下方；遮罩铺满全屏，点空白就收 */
+.m-menu-mask {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-pop) - 1);
+}
+
+.m-menu {
+  position: absolute;
+  top: calc(100% - 4px);
+  right: 8px;
+  z-index: var(--z-pop);
+  min-width: 132px;
+  padding: 4px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-lg);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-pop);
+  animation: m-menu-in var(--dur) var(--ease);
+}
+
+.m-menu-item {
+  display: block;
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: var(--r-sm);
+  font-size: var(--t-sm);
+  color: var(--ink);
+  text-align: left;
+}
+
+.m-menu-item:active:not(:disabled) {
+  background: var(--paper-sunken);
+}
+
+.m-menu-item:disabled {
+  color: var(--muted-soft);
+}
+
+@keyframes m-menu-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
 }
 </style>

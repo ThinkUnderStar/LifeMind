@@ -22,6 +22,7 @@ import {
   toast,
 } from '../core/store'
 import { applyTheme, currentTheme, THEMES, type ThemeKey } from '../core/theme'
+import { isMobile } from '../core/viewport'
 import ChevronIcon from '../components/ChevronIcon.vue'
 import SessionOpsIcon from '../components/SessionOpsIcon.vue'
 import UiIcon from '../components/UiIcon.vue'
@@ -52,6 +53,50 @@ const accountOpen = ref(false)
 const themeOpen = ref(false)
 const theme = ref<ThemeKey>(currentTheme())
 
+/* ---------------- 移动端：行操作与账号面板 ---------------- */
+
+/**
+ * 手机上会话行的「重命名 / 归档 / 删除」收进底部面板。
+ * 桌面靠悬停显形，手指没有悬停；一行 56px 里再塞三个按钮会全部变窄到点不准。
+ */
+const opsItem = ref<{ id: number; title: string } | null>(null)
+
+function openRowOps(item: { id: number; title: string }) {
+  opsItem.value = item
+}
+
+function closeSheets() {
+  opsItem.value = null
+  accountOpen.value = false
+  themeOpen.value = false
+}
+
+/** 面板里的跳转项：先收面板再切页，否则独立页铺满后底下还压着一层 */
+function sheetGo(fn: () => void) {
+  closeSheets()
+  fn()
+}
+
+function sheetRename() {
+  const item = opsItem.value
+  closeSheets()
+  if (item) startRename(item)
+}
+
+function sheetArchive() {
+  const item = opsItem.value
+  closeSheets()
+  if (!item) return
+  if (isArchivedView.value) void restore(item.id)
+  else void archive(item.id)
+}
+
+function sheetRemove() {
+  const item = opsItem.value
+  closeSheets()
+  if (item) void remove(item.id)
+}
+
 function chooseTheme(key: ThemeKey) {
   theme.value = key
   applyTheme(key)
@@ -72,6 +117,9 @@ function doLogout() {
 }
 
 function onDocClick(event: MouseEvent) {
+  // 手机上面板由遮罩负责关闭：面板是 Teleport 出去的，不在 .me-wrap 里，
+  // 这里再判一次会让「点头像打开」在同一次点击里被立刻关掉
+  if (isMobile.value) return
   if (!(event.target as HTMLElement).closest('.me-wrap')) {
     accountOpen.value = false
     themeOpen.value = false
@@ -208,7 +256,95 @@ function whenOf(raw: string | null): string {
 </script>
 
 <template>
-  <aside class="rail">
+  <aside class="rail" :data-mobile="isMobile">
+    <!-- 移动端是另一套结构：品牌压成一行、功能入口收进账号面板、
+         会话行放大到 56px 并配 ⋯ 面板，新建对话走右下角悬浮钮 -->
+    <template v-if="isMobile">
+      <header class="m-head">
+        <img class="mark" :src="brandLogo" alt="" />
+        <span class="m-brand">LifeMind</span>
+        <span class="m-grow"></span>
+        <button class="m-ic" type="button" aria-label="通知" @click="goNotice">
+          <UiIcon name="bell" :size="19" />
+          <span v-if="state.noticeUnread" class="m-dot" aria-hidden="true"></span>
+        </button>
+        <button
+          class="m-me"
+          type="button"
+          :aria-expanded="accountOpen"
+          aria-label="账号与设置"
+          @click="accountOpen = true"
+        >{{ initial }}</button>
+      </header>
+
+      <div class="m-seg" role="tablist" aria-label="会话视图">
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="!isArchivedView"
+          :data-on="!isArchivedView"
+          @click="switchSessionView('active')"
+        >会话</button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="isArchivedView"
+          :data-on="isArchivedView"
+          @click="switchSessionView('archived')"
+        >已归档</button>
+      </div>
+
+      <ul v-if="state.sessionsLoading" class="m-list" aria-label="会话加载中">
+        <li v-for="i in 6" :key="i" class="m-sk"><span class="sk-line"></span></li>
+      </ul>
+
+      <ul v-else-if="state.sessions.length" class="m-list">
+        <li v-for="item in state.sessions" :key="item.id" class="m-item">
+          <form v-if="renaming?.id === item.id" class="m-rename" @submit.prevent="commitRename">
+            <input
+              v-model="renaming.text"
+              class="m-rename-field"
+              type="text"
+              maxlength="100"
+              autofocus
+              @keydown.esc="cancelRename"
+              @blur="commitRename"
+            />
+          </form>
+          <div
+            v-else
+            class="m-row"
+            :data-active="state.mainView === 'chat' && state.sessionId === item.id"
+          >
+            <button class="m-open" type="button" @click="openSession(item.id)">
+              <span class="m-row-title">{{ item.title || '新对话' }}</span>
+              <span class="m-row-when">{{ whenOf(item.update_time) }}</span>
+            </button>
+            <button
+              class="m-more"
+              type="button"
+              aria-label="这条会话的更多操作"
+              @click="openRowOps(item)"
+            >⋯</button>
+          </div>
+        </li>
+      </ul>
+
+      <p v-else class="m-empty">
+        {{ isArchivedView ? '还没有归档的会话。' : '还没有会话。点右下角的 ＋ 开一条。' }}
+      </p>
+
+      <button
+        class="m-fab"
+        type="button"
+        :disabled="busy"
+        aria-label="新对话"
+        :title="currentUntouched ? '当前对话还没用过，再点还是这条' : '开一个新对话'"
+        @click="createSession"
+      >＋</button>
+    </template>
+
+    <template v-else>
     <!-- 品牌收在左栏顶部：不横跨整个界面，主区域从上到下就是左右两块 -->
     <div class="brand">
       <img class="mark" :src="brandLogo" alt="" />
@@ -417,6 +553,57 @@ function whenOf(raw: string | null): string {
         </div>
       </Transition>
     </div>
+    </template>
+
+    <!-- 移动端底部面板：会话操作 / 账号与设置共用一层，桌面端永不渲染。
+         放在 aside 内部是为了让本组件保持单根节点——两个根节点会让 AppShell 传进来的
+         class 落空并触发 Vue 警告；Teleport 实际挂到 body，DOM 位置不受影响 -->
+    <Teleport to="body">
+    <div v-if="isMobile && (opsItem || accountOpen)" class="m-mask" @click.self="closeSheets">
+      <div class="m-sheet" role="dialog" aria-modal="true">
+        <template v-if="opsItem">
+          <p class="m-sheet-head">{{ opsItem.title || '新对话' }}</p>
+          <button class="m-sheet-item" type="button" @click="sheetRename">重命名</button>
+          <button class="m-sheet-item" type="button" @click="sheetArchive">
+            {{ isArchivedView ? '恢复到会话列表' : '归档' }}
+          </button>
+          <button class="m-sheet-item danger" type="button" @click="sheetRemove">删除</button>
+        </template>
+
+        <template v-else>
+          <div class="m-sheet-head m-sheet-me">
+            <span class="m-me large">{{ initial }}</span>
+            <span>{{ state.account || '已登录' }}</span>
+          </div>
+          <button class="m-sheet-item" type="button" @click="sheetGo(goPlugins)">插件服务库</button>
+          <button class="m-sheet-item" type="button" @click="sheetGo(goNotice)">
+            通知
+            <span v-if="state.noticeUnread" class="m-sheet-badge">{{ state.noticeUnread > 99 ? '99+' : state.noticeUnread }}</span>
+          </button>
+          <button class="m-sheet-item" type="button" @click="sheetGo(goFeedback)">意见反馈</button>
+          <button class="m-sheet-item" type="button" @click="sheetGo(goProfile)">个人主页</button>
+
+          <div class="m-sheet-themes">
+            <span class="m-sheet-label">主题色</span>
+            <button
+              v-for="item in THEMES"
+              :key="item.key"
+              class="m-swatch"
+              type="button"
+              :aria-label="item.name"
+              :aria-pressed="theme === item.key"
+              :style="{ background: item.color }"
+              @click="chooseTheme(item.key)"
+            ></button>
+          </div>
+
+          <button class="m-sheet-item danger" type="button" @click="doLogout">退出登录</button>
+        </template>
+
+        <button class="m-sheet-cancel" type="button" @click="closeSheets">取消</button>
+      </div>
+    </div>
+    </Teleport>
   </aside>
 </template>
 
@@ -1056,5 +1243,363 @@ function whenOf(raw: string | null): string {
 .me-pop-item.danger:hover {
   color: var(--alert);
   background: var(--alert-soft);
+}
+
+/* ================= 移动端版式 =================
+ * 只在 .rail[data-mobile='true'] 下生效，桌面端一行都不命中。
+ * 尺寸按手指来：行 56px、点击区 40px、面板项 52px。 */
+
+.rail[data-mobile='true'] {
+  position: relative;
+  border-right: 0;
+  background: var(--paper);
+}
+
+.m-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  height: 56px;
+  padding: 0 8px 0 var(--s4);
+  border-bottom: 1px solid var(--rule);
+}
+
+.m-head .mark {
+  width: 26px;
+  height: 26px;
+}
+
+.m-brand {
+  font-family: 'Segoe Script', 'Brush Script MT', cursive;
+  font-size: 19px;
+  line-height: 1;
+  color: var(--ink);
+}
+
+.m-grow {
+  flex: 1;
+}
+
+.m-ic {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: var(--ink-soft);
+}
+
+.m-ic:active {
+  background: var(--paper-sunken);
+}
+
+/* 未读用一个小点，不挂数字：56px 的头里塞徽章会把铃铛挤扁 */
+.m-dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--signal);
+  box-shadow: 0 0 0 2px var(--paper);
+}
+
+.m-me {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--signal-soft);
+  color: var(--signal);
+  font-size: var(--t-sm);
+  font-weight: 500;
+}
+
+.m-me.large {
+  width: 40px;
+  height: 40px;
+  font-size: var(--t-md);
+}
+
+/* 会话 / 已归档：分段控件比两个下划线页签更好点，也标出了当前段 */
+.m-seg {
+  display: flex;
+  gap: 2px;
+  flex: 0 0 auto;
+  margin: var(--s3) var(--s4) var(--s2);
+  padding: 3px;
+  border-radius: var(--r-pill);
+  background: var(--paper-sunken);
+}
+
+.m-seg button {
+  flex: 1;
+  padding: 7px 0;
+  border-radius: var(--r-pill);
+  font-size: var(--t-sm);
+  color: var(--muted);
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.m-seg button[data-on='true'] {
+  background: var(--paper-raised);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.m-list {
+  flex: 1;
+  min-height: 0;
+  /* 底部留出悬浮钮的位置，最后一条不会被压在下面 */
+  padding: 0 0 88px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.m-item + .m-item {
+  border-top: 1px solid var(--rule);
+}
+
+.m-row {
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  padding-right: 4px;
+}
+
+.m-row[data-active='true'] {
+  background: var(--row-active);
+  box-shadow: inset 3px 0 0 var(--signal);
+}
+
+.m-open {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  padding: 12px var(--s3) 12px var(--s4);
+  text-align: left;
+}
+
+.m-row-title {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--t-md);
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-row[data-active='true'] .m-row-title {
+  font-weight: 500;
+}
+
+.m-row-when {
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+
+.m-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.m-more:active {
+  background: var(--paper-sunken);
+  color: var(--ink);
+}
+
+.m-rename {
+  padding: 10px var(--s4);
+}
+
+.m-rename-field {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--signal);
+  border-radius: var(--r-lg);
+  background: var(--paper-raised);
+  font-size: var(--t-md);
+  color: var(--ink);
+}
+
+.m-sk {
+  padding: 18px var(--s4);
+}
+
+.m-empty {
+  flex: 1;
+  padding: var(--s6) var(--s5);
+  font-size: var(--t-sm);
+  line-height: var(--lh-body);
+  color: var(--muted);
+}
+
+/* 新建对话：手指够得到的右下角悬浮钮，比顶部那行小按钮好按 */
+.m-fab {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--signal);
+  color: var(--on-signal);
+  font-size: 26px;
+  line-height: 1;
+  transition: transform var(--dur) var(--ease);
+}
+
+.m-fab:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.m-fab:disabled {
+  opacity: 0.5;
+}
+
+/* ---------------- 底部面板 ---------------- */
+
+.m-mask {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-pop);
+  display: flex;
+  align-items: flex-end;
+  background: rgb(0 0 0 / 38%);
+  animation: m-fade var(--dur) var(--ease);
+}
+
+.m-sheet {
+  width: 100%;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-radius: 20px 20px 0 0;
+  background: var(--paper-raised);
+  animation: m-rise calc(var(--dur) * 1.6) var(--ease);
+}
+
+.m-sheet-head {
+  padding: 16px var(--s5) 10px;
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+
+.m-sheet-me {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--t-md);
+  color: var(--ink);
+}
+
+.m-sheet-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 var(--s5);
+  font-size: var(--t-md);
+  color: var(--ink);
+  text-align: left;
+}
+
+.m-sheet-item + .m-sheet-item {
+  border-top: 1px solid var(--rule);
+}
+
+.m-sheet-item:active {
+  background: var(--paper-sunken);
+}
+
+.m-sheet-item.danger {
+  color: var(--alert);
+}
+
+.m-sheet-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--signal);
+  color: var(--on-signal);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.m-sheet-themes {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 52px;
+  padding: 0 var(--s5);
+  border-top: 1px solid var(--rule);
+}
+
+.m-sheet-label {
+  margin-right: auto;
+  font-size: var(--t-md);
+  color: var(--ink);
+}
+
+.m-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--on-signal);
+  /* 浅色主题（纸白）在白底面板上会看不见，统一压一条发丝内边 */
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+
+/* 选中态用「面板底色的隔离环 + 主色外环」：outline 会贴着圆边啃进去；
+   外环用主色而不是墨色，因为「跟随系统」那枚本身就是半黑半白，墨色环会被吃掉 */
+.m-swatch[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px var(--rule), 0 0 0 2px var(--paper-raised), 0 0 0 3.5px var(--signal);
+}
+
+.m-sheet-cancel {
+  width: 100%;
+  min-height: 52px;
+  margin-top: 8px;
+  border-top: 1px solid var(--rule);
+  font-size: var(--t-md);
+  color: var(--muted);
+}
+
+@keyframes m-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes m-rise {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: none; }
 }
 </style>
