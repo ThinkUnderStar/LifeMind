@@ -66,7 +66,7 @@ __pycache__/
 # ============ 本地启动 / 运维脚本（只留在开发者本机，不进仓库） ============
 # 根目录 /scripts/：start/stop/status-backend.ps1 与「启动后端.cmd」入口，
 # 纯本机便利，路径与 jar 名写死，换机器必然要改，所以不纳入版本管理。
-# 必须带前导斜杠锚定根目录：life-mind-web/scripts/dev.mjs 是构建链路的一部分，仍要跟踪。
+# 必须带前导斜杠锚定根目录：life-mind-web/scripts/serve.mjs 是构建链路的一部分，仍要跟踪。
 /scripts/
 
 # ============ 日志与临时文件 ============

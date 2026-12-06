@@ -23,7 +23,8 @@
 
 ```
 浏览器 ──► nginx :8088
-             ├── /       → Vite dev server（生产为静态文件）
+             ├── /       → dist 静态文件（构建产物，nginx 直接读）
+             ├── /minio  → MinIO :9000（头像、反馈截图）
              └── /api    → gateway :8001
                              ├─ 校验 JWT，注入 LifeMind-User-Id / -Roles / -Scopes
                              └─ lb:// ──┬─► account  :8002
@@ -50,7 +51,7 @@ agent :8004 ──┬─► MySQL（会话、消息、知识库元数据）
 | `life-mind-schedule` | 8005 | Spring Boot 3 + RocketMQ | 日程、待办、重复规则、提醒 |
 | `life-mind-health` | 8006 | Spring Boot 3 | 健康记录、情绪日记 |
 | `life-mind-bill` | 8007 | Spring Boot 3 | 账单、订阅、余额预警 |
-| `life-mind-web` | 5173 / 8088 | Vue 3 + Vite | 对话 + 工作区面板 |
+| `life-mind-web` | 8088 | Vue 3 + Vite（仅构建） | 对话 + 工作区面板，产物由 nginx 托管 |
 
 中间件：Nacos、MySQL 8、Redis、Milvus、PostgreSQL、RocketMQ、MinIO、Ollama。
 
@@ -168,9 +169,15 @@ npm install
 npm run dev
 ```
 
-`npm run dev` 会先起 Vite（5173），再起 nginx（8088）并把两者绑在一条命令的生命周期里。没装 nginx 时自动降级到 Vite 自带代理，行为一致，只是跨域由 Vite 处理。
+`npm run dev` 走三步：`vite build` 出 `dist` → 把产物同步到 nginx 的静态根目录 → 起 nginx（8088）。**中间没有 Vite dev server**，浏览器拿到的就是最终部署的那份文件，所以不会出现「开发时好好的，一构建就白屏」。
 
-浏览器开 **http://localhost:8088**。开发期直接访问 5173 也行，但 SSE 和 `/minio` 转发只有 nginx 那条路径是完整的。
+代价是改完代码要重新构建：Ctrl+C 后重跑 `npm run dev`。只想重启 nginx 不动产物，用 `npm run serve`。
+
+nginx 在这个项目里是**必需组件**，不是可选项——它既是静态服务器，也是唯一反代层（`/api` → 网关，`/minio` → MinIO）。找不到 nginx 会直接报错并列出三个可放的位置，不再降级。
+
+浏览器开 **http://localhost:8088**。
+
+> 项目路径含非 ASCII 字符时（本机是「桌面\勿动\LifeMind」），nginx 打不开文件——它内部走 ANSI 版 Win32 API。脚本会自动把 exe 和静态根目录搬到 `%LOCALAPPDATA%\life-mind-web\` 下再启动，不用手工处理。纯 ASCII 路径则原地跑，不多复制一份。
 
 ## 几个必须知道的约定
 

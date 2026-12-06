@@ -23,7 +23,8 @@ In plain chat mode no tools are bound at all; it just talks. Work mode is what r
 
 ```
 browser ──► nginx :8088
-             ├── /       → Vite dev server (static files in production)
+             ├── /       → static files from dist (served directly)
+             ├── /minio  → MinIO :9000 (avatars, feedback screenshots)
              └── /api    → gateway :8001
                              ├─ validates JWT, injects LifeMind-User-Id / -Roles / -Scopes
                              └─ lb:// ──┬─► account  :8002
@@ -50,7 +51,7 @@ agent :8004 ──┬─► MySQL (conversations, messages, knowledge base metad
 | `life-mind-schedule` | 8005 | Spring Boot 3 + RocketMQ | Events, todos, recurrence rules, reminders |
 | `life-mind-health` | 8006 | Spring Boot 3 | Health records, mood journal |
 | `life-mind-bill` | 8007 | Spring Boot 3 | Bills, subscriptions, low-balance alerts |
-| `life-mind-web` | 5173 / 8088 | Vue 3 + Vite | Chat + workspace panels |
+| `life-mind-web` | 8088 | Vue 3 + Vite (build only) | Chat + workspace panels; the bundle is served by nginx |
 
 Middleware: Nacos, MySQL 8, Redis, Milvus, PostgreSQL, RocketMQ, MinIO, Ollama.
 
@@ -168,9 +169,15 @@ npm install
 npm run dev
 ```
 
-`npm run dev` starts Vite (5173), then nginx (8088), tying both to a single command's lifetime. Without nginx installed it degrades to Vite's built-in proxy — same behaviour, only CORS is handled by Vite instead.
+`npm run dev` does three things: `vite build` into `dist` → sync the output to nginx's static root → start nginx (8088). There is **no Vite dev server in between**; the browser gets exactly the files you would deploy, so "works in dev, white screen after build" cannot happen.
 
-Open **http://localhost:8088**. Hitting 5173 directly also works during development, but SSE and `/minio` forwarding are only complete through the nginx path.
+The trade-off is that code changes require a rebuild: Ctrl+C, then `npm run dev` again. To restart only nginx without rebuilding, use `npm run serve`.
+
+nginx is a **required component** here, not optional — it is both the static server and the only reverse proxy (`/api` → gateway, `/minio` → MinIO). If it is missing, the script fails loudly and lists the three places you can put it rather than silently degrading.
+
+Open **http://localhost:8088**.
+
+> If the project path contains non-ASCII characters (on the dev machine it is `桌面\勿动\LifeMind`), nginx cannot open files there — it uses the ANSI Win32 API internally. The script automatically relocates the executable and the static root under `%LOCALAPPDATA%\life-mind-web\` before starting. On a pure-ASCII path it runs in place without copying anything.
 
 ## Conventions you need to know
 

@@ -1,11 +1,14 @@
-# LifeMind 前端开发用 nginx 配置模板。
+# LifeMind 前端 nginx 配置模板。
 #
-# 不要直接改这个文件：`npm run dev` 会把它复制到 .nginx/run.conf，
-# 替换掉 __PORT__ 这类占位符后再启动，改这里等于改模板源，不会立即生效。
+# 不要直接改这个文件：`npm run dev` 会把它复制到运行时目录的 run.conf，
+# 替换掉 __PORT__ / __ROOT__ 这类占位符后再启动，改这里等于改模板源，不会立即生效。
 #
-# 为什么必须经 nginx，而不是让 Vite 直接 serve：
-# 浏览器只认识一个源（http://localhost:8088），页面和 /api 同源，
-# 跨域在配置层面根本不存在，不需要后端加 CORS 头，也不需要前端带 credentials。
+# 部署形态只有一种：nginx 既是静态服务器，也是唯一的反代层。
+#   /        → 直接读构建产物（dist），不做任何转发
+#   /api/    → 网关 8001
+#   /minio/  → MinIO 9000（头像、反馈截图）
+# 中间没有 Vite，也没有 node 进程常驻。代价是改完代码要重新构建，
+# 换来的是「浏览器看到的」和「最终部署的」是同一份文件，不会出现只在 dev server 下才好的问题。
 #
 # 为什么 /api 转给网关 8001 而不是各微服务端口：
 # JWT 校验、LifeMind-User-Id / -Roles / -Scopes / -Plugins 的注入只在网关做。
@@ -23,9 +26,45 @@ events {
 http {
     access_log logs/access.log;
 
+    # ---- MIME 表自带一份，不 include 发行版的 mime.types ----
+    # 两个原因：① 发行版 conf 目录在项目里带中文路径，nginx 的 include 打不开；
+    # ② 静态文件由 nginx 直接发之后，Content-Type 一旦回落成 octet-stream，
+    #    浏览器会以「严格 MIME 检查」拒绝执行 <script type="module">，页面直接白屏。
+    # 少一个类型不会报错，只会静默地变成下载或白屏，所以这张表宁多勿少。
+    types {
+        text/html                             html htm;
+        text/css                              css;
+        text/javascript                       js mjs;
+        application/json                      json map;
+        application/manifest+json             webmanifest;
+        image/svg+xml                         svg;
+        image/png                             png;
+        image/jpeg                            jpg jpeg;
+        image/webp                            webp;
+        image/avif                            avif;
+        image/gif                             gif;
+        image/x-icon                          ico;
+        font/woff                             woff;
+        font/woff2                            woff2;
+        font/ttf                              ttf;
+        application/wasm                      wasm;
+        application/pdf                       pdf;
+        text/plain                            txt;
+        video/mp4                             mp4;
+        audio/mpeg                            mp3;
+    }
     default_type application/octet-stream;
+
     sendfile on;
+    tcp_nopush on;
     keepalive_timeout 65;
+
+    # 构建产物里 js/css 是纯文本，压缩后通常只剩三成，本地访问也有感知
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_comp_level 5;
+    gzip_types text/css text/javascript application/json image/svg+xml application/wasm;
 
     # 请求体上限：nginx 默认 client_max_body_size 1m，超过就在反代层直接 413
     # 吐一张 HTML 错误页——请求根本到不了网关，前端 res.json() 会炸成
@@ -36,7 +75,7 @@ http {
     # 改业务上限时这里要一起改，否则先被 nginx 拦下。
     client_max_body_size 40m;
 
-    # 临时目录全部落在项目内。Windows 上 nginx 装完默认没有写自己目录的权限，
+    # 临时目录全部落在运行时目录内。Windows 上 nginx 装完默认没有写自己目录的权限，
     # 不改这几行会在启动时报 "CreateFile() failed (5: Access is denied)"。
     client_body_temp_path tmp/client_body;
     proxy_temp_path tmp/proxy;
@@ -47,18 +86,23 @@ http {
     server_tokens off;
 
     upstream lm_gateway {
-        server 127.0.0.1:8001;
+        server __GATEWAY__;
         keepalive 16;
     }
 
-    upstream lm_web {
-        server 127.0.0.1:5173;
-        keepalive 16;
+    upstream lm_minio {
+        server __MINIO__;
+        keepalive 8;
     }
 
     server {
         listen __PORT__;
         server_name localhost;
+
+        # 静态根目录由脚本注入：项目路径含中文时 nginx 打不开文件（ANSI Win32 API），
+        # 那种情况下脚本会把 dist 同步到一个纯 ASCII 目录，再把该目录填到这里。
+        root __ROOT__;
+        index index.html;
 
         # ---- 后端：/api/xxx → 网关 /xxx ----
         # proxy_pass 末尾那个斜杠是有意义的：它让 nginx 去掉匹配到的 /api/ 前缀，
@@ -82,17 +126,34 @@ http {
             chunked_transfer_encoding on;
         }
 
-        # ---- 前端：交给 Vite dev server，保留 HMR ----
-        # 不用 nginx 直接读 dist：开发期要的是热更新，静态文件由 Vite 自己发。
-        location / {
-            proxy_pass http://lm_web;
+        # ---- 对象存储：/minio/life-mind-public/xxx → MinIO /life-mind-public/xxx ----
+        # 库里存的就是 /minio/... 这样的相对地址，必须由反代抹掉前缀。
+        # 不覆盖 Host：nginx 默认发 $proxy_host（127.0.0.1:9000），
+        # 与浏览器直连 MinIO 时的行为一致，路径风格访问不需要额外配置。
+        location /minio/ {
+            proxy_pass http://lm_minio/;
             proxy_http_version 1.1;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            # HMR 是一条 websocket，必须把 Upgrade 头透过去，否则控制台一直重连
-            proxy_set_header Upgrade $http_upgrade;
-            proxy_set_header Connection "upgrade";
-            proxy_read_timeout 3600s;
+            proxy_set_header Connection "";
+            # 头像是内容寻址的（uuid 文件名），可以放心长缓存。
+            # 只用 add_header，不再配 expires：两者都写会吐出两条 Cache-Control，
+            # 虽然浏览器会合并，但看起来像配置出了问题。
+            add_header Cache-Control "public, max-age=604800";
+        }
+
+        # ---- 带 hash 的构建产物：文件名变了 URL 就变，可以永久缓存 ----
+        location /assets/ {
+            add_header Cache-Control "public, max-age=31536000, immutable";
+            try_files $uri =404;
+        }
+
+        # ---- 其余走 SPA：找不到文件就交给 index.html，由前端路由接管 ----
+        # 注意不能写 $uri/：目录存在但没有 autoindex 会直接 403，
+        # 刷新前端路由就会看到一张空白错误页。
+        location / {
+            try_files $uri /index.html;
+            # index.html 绝不能缓存：发版后旧页面会去请求已经被清掉的 hash 资源，
+            # 表现为「刷新一下白屏，强刷才好」。
+            add_header Cache-Control "no-cache";
         }
     }
 }
