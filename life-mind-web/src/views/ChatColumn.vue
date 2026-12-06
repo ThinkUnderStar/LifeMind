@@ -703,8 +703,8 @@ function autoGrow(event: Event) {
           class="box"
           rows="1"
           :placeholder="state.streaming
-            ? '可以先接着打，Enter 会中断这条回复并发送'
-            : '说点什么，比如「明天下午三点项目评审，提前半小时提醒我」'"
+            ? '可以先接着打，Enter 会中断并发送'
+            : '说点什么，比如「明天三点提醒我」'"
           @keydown="onKeydown"
           @input="autoGrow"
         ></textarea>
@@ -1183,11 +1183,13 @@ function autoGrow(event: Event) {
   background: var(--paper);
 }
 
+/* 胶囊行只许一行：折行后「需确认」会单独掉到第二行、把发送键顶歪，比挤一点更难看。
+   宽度不够时由窄屏断点先收图标再收内边距（见文件末尾），不靠 flex-wrap 兜底 */
 .left-ops {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: var(--s2) var(--s3);
+  gap: var(--s2);
   min-width: 0;
 }
 
@@ -1842,23 +1844,67 @@ function autoGrow(event: Event) {
   }
 }
 
-/* 窄屏 placeholder 会折成两行，给输入框留够高度，别把提示文字裁掉 */
+/* 窄屏：胶囊行必须挤在一行里，压的顺序是「先收图标、再收字号内边距」，不靠折行 */
 @media (max-width: 720px) {
   .stream {
     padding-top: calc(var(--s6) + 16px);
   }
 
   .box {
-    /*
-     * 88px 而不是 64px：placeholder 在 390px 宽、16px 字下会折成两行，
-     * 64px 只够 1.3 行，第二行被裁掉一截，正好压在下面的胶囊行上。
-     */
-    min-height: 88px;
+    /* placeholder 已收成一行，64px 就够；留到 72px 是让空框别贴着上下边 */
+    min-height: 72px;
     /*
      * 必须 ≥16px：iOS Safari 在字号小于 16px 的输入框上聚焦时会自动放大整个页面，
      * 放大后页头和发送键都跑到屏幕外，用户只能手动缩回去。这一条不是审美问题。
      */
     font-size: 16px;
+  }
+}
+
+/*
+ * 560 以下四枚胶囊带图标就塞不下了：实测图标版需要约 346px，而这里可用宽度只剩 330px 上下。
+ * 省掉图标——四枚的文案本身已经说明用途，每枚还带 title，桌面端照旧保留，不是全局去掉。
+ */
+@media (max-width: 560px) {
+  .left-ops {
+    gap: 6px;
+  }
+
+  .web-toggle,
+  .kb-toggle,
+  .perm-toggle,
+  .mode-toggle {
+    gap: 0;
+    padding: 5px 9px;
+    font-size: var(--t-xs);
+  }
+
+  .web-toggle > svg,
+  .kb-toggle > svg,
+  .perm-toggle > svg,
+  .mode-toggle > svg {
+    display: none;
+  }
+}
+
+/* 再窄一档（iPhone SE / 小屏安卓）：继续收内边距与间距，仍然保持一行 */
+@media (max-width: 400px) {
+  .left-ops {
+    gap: 4px;
+  }
+
+  .web-toggle,
+  .kb-toggle,
+  .perm-toggle,
+  .mode-toggle {
+    padding: 5px 8px;
+  }
+}
+
+/* 320px 屏：四枚胶囊 + 发送键已经把底行占满，上下文圆环会压到发送键下面，这里让位 */
+@media (max-width: 340px) {
+  .context-meter {
+    display: none;
   }
 }
 </style>
