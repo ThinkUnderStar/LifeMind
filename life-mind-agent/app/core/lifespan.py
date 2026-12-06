@@ -169,6 +169,14 @@ async def lifespan(app: FastAPI) -> AsyncContextManager:
     # ========================= 初始化mysql数据库连接 ==============================
     init_mysql_db()
 
+    # 上次进程的「解析中」不会有结果了（后台任务在进程内）：启动时统一标失败，
+    # 否则前端会一直转圈等一个永远不来的结果。延迟导入，避免 lifespan 与业务服务循环引用。
+    try:
+        from app.services.v1.knowledge_base_service import reset_stale_processing
+        await reset_stale_processing()
+    except Exception:
+        logger.error("清理中断的知识库解析任务失败", exc_info=True)
+
     # ===================== 初始化postgresql数据库的连接 ===========================
     await connect_postgresql_db()
 

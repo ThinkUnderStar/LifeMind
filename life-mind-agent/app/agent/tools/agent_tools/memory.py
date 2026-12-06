@@ -19,7 +19,7 @@ from langchain_core.tools import tool
 
 from app.core.settings import settings
 from app.db.postgresql.session import get_store
-from app.rag import rag_flow
+from app.rag.memory import rag_flow
 from app.util.any_to_str import session_memories_to_str
 
 logger = logging.getLogger(__name__)

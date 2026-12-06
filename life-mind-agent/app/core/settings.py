@@ -94,6 +94,20 @@ class Settings(BaseSettings):
     # 查询变体相关配置
     MULTI_QUERY_MODEL: str = ""
 
+    # =================== 会话知识库配置 =====================
+    # 上传文件落盘根目录：按 {root}/{user_id}/{uuid}.{ext} 存，文件是资料不是记忆，
+    # 不写 MinIO——知识库只在单机 agent 里被检索，落本地磁盘少一层依赖。
+    KB_DOCUMENT_ROOT: str = "./kb_documents"
+    # 单个文件上限（MB）。超过这个量级，解析 + 嵌入会把一次上传拖到分钟级，
+    # 而前端等待是有上限的；真要传大文件应当走异步任务，当前先卡住上限。
+    KB_MAX_FILE_MB: int = 30
+    # 单会话最多保留几个文件：每个文件都要走一遍解析与嵌入，没有上限时
+    # 用户可以堆到几百个，每次检索的精排候选和维护成本都会失控。
+    KB_MAX_DOCUMENTS: int = 50
+    # 是否合并同章节的相邻块。关掉后送给模型的是零散块（更省 token、丢上下文），
+    # 与 Aura 默认开启保持一致；实测无效时可以只改 Nacos 配置，不用动代码。
+    KB_NEIGHBOR_MERGE: bool = True
+
     # =================== 联网搜索相关配置 =====================
     # Tavily API Key：具体值由 Nacos agent.yaml 注入
     TAVILY_API_KEY: str = ""

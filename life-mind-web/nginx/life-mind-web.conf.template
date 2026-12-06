@@ -27,9 +27,14 @@ http {
     sendfile on;
     keepalive_timeout 65;
 
-    # 头像上传走 multipart，后端校验上限 2MB；nginx 默认 client_max_body_size 1m
-    # 会把 1~2MB 的图在反代层就拒掉（413），请求到不了网关。这里放到 4m 留余量。
-    client_max_body_size 4m;
+    # 请求体上限：nginx 默认 client_max_body_size 1m，超过就在反代层直接 413
+    # 吐一张 HTML 错误页——请求根本到不了网关，前端 res.json() 会炸成
+    # 「Unexpected token '<', "<html>..." is not valid JSON」，看起来像代码 bug。
+    #
+    # 这里按「业务层最大需求 + 余量」给，实际上限仍由业务代码把关：
+    #   知识库文档 30MB（agent 的 KB_MAX_FILE_MB）> 头像 2MB
+    # 改业务上限时这里要一起改，否则先被 nginx 拦下。
+    client_max_body_size 40m;
 
     # 临时目录全部落在项目内。Windows 上 nginx 装完默认没有写自己目录的权限，
     # 不改这几行会在启动时报 "CreateFile() failed (5: Access is denied)"。

@@ -277,19 +277,62 @@ export interface PanelParams {
 
 /**
  * 工作区里的一张页面，和对话区互不掺和。
- * 只有一种 kind：plugin；pluginKey 为 null 就是空白页，列出能打开的插件，点一个在本页就地打开。
+ *
+ * 两种 kind：
+ * - plugin：插件服务的面板，pluginKey 为 null 就是空白页（列出能打开的插件）；
+ * - kb：本会话的知识库，项目自带能力、不是插件，所以没有 pluginKey。
  * 左栏里的插件服务库、通知、意见反馈、个人主页都是顶层独立界面，不在这里开标签。
  * 同一个插件可以开多页，所以 key 是本地序号而不是 plugin key。
  */
 export interface WorkspacePage {
   key: string
-  kind: 'plugin'
+  kind: 'plugin' | 'kb'
   pluginKey: string | null
   label: string
   /** 插件面板内的分段，切走再切回来要还原 */
   tab?: string
   /** agent 的 ui 帧带来的定位参数 */
   params?: PanelParams
+}
+
+/* =========================== 会话知识库 =========================== */
+
+/**
+ * 知识库本身。一个会话最多一个，首个文件上传时由后端懒创建，
+ * 所以「还没传过文件」时 kb 是 null，不是错误。
+ */
+export interface KbInfo {
+  id: number
+  conversation_id: number
+  title: string
+  document_count: number
+  /** 是否关联到本会话；false 时文件仍在，但对话里不会检索 */
+  enabled: boolean
+  collection_name: string
+  create_time: string | null
+}
+
+/**
+ * 知识库里的一个文件。
+ *
+ * status：0-处理中 1-可用 2-失败。失败时 error_msg 是后端已经写好的中文原因，
+ * 直接展示，前端不要再翻译一遍（解析失败的种类太多，前端猜不准）。
+ */
+export interface KbDocument {
+  id: number
+  kb_id: number
+  file_name: string
+  file_size: number
+  file_ext: string
+  chunk_count: number
+  status: 0 | 1 | 2
+  error_msg: string | null
+  create_time: string | null
+}
+
+export interface KbOverview {
+  kb: KbInfo | null
+  documents: KbDocument[]
 }
 
 /* =========================== 通知 =========================== */

@@ -44,3 +44,18 @@ tavily-python==0.7.26
 
 # redis 缓存（中断信号，可选依赖：连不上自动降级）
 redis>=5.0
+
+# ==================== 会话知识库（文档上传与解析） ====================
+# multipart 解析：FastAPI 的 UploadFile 必须有它，缺了会在导入期直接报
+# "Form data requires python-multipart"
+python-multipart>=0.0.9
+# PDF 文本提取：优先 PyMuPDF（对结构异常的 PDF 容错更强），未装时回退 pypdf
+pymupdf>=1.24
+pypdf>=4.0
+# 扫描件 OCR：pymupdf 渲染页面 + rapidocr 识别，走 onnxruntime CPU 推理，
+# 不碰 torch 的 CUDA 上下文。只有「PDF 提取不到文本层」时才会走到它。
+# 实测版本：pymupdf 2.2 / rapidocr 3.10 / onnxruntime 1.32（Python 3.14 有轮子）。
+# 注意安装走国内镜像，pypi.org 直连只有约 40KB/s，pymupdf 约 20MB 会卡到像死机：
+#   pip install -i https://pypi.tuna.tsinghua.edu.cn/simple rapidocr onnxruntime
+rapidocr>=3.0
+onnxruntime>=1.17

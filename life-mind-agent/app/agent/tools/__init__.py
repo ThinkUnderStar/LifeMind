@@ -25,6 +25,7 @@ from app.agent.tools.agent_tools import (
     describe_user_memory_delete,
     recall_memory,
     save_user_memory,
+    search_knowledge_base,
     update_tasks,
     web_search,
 )
@@ -82,6 +83,7 @@ __all__ = [
     "describe_user_memory_delete",
     "update_tasks",
     "recall_memory",
+    "search_knowledge_base",
     "web_search",
     # 日程插件：工具集合与只读名单（service_catalog 直接用这两个登记）
     "SCHEDULE_TOOLS",

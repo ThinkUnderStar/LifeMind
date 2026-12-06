@@ -88,3 +88,6 @@ logs/
 # rag_component 用 LocalFileStore(EMBEDDING_CACHE_PATH) 落盘的向量缓存，随查询增长，
 # 属于本机运行时状态，换台机器就该重建
 embedding_cache.db/
+# 会话知识库上传的原始文件（KB_DOCUMENT_ROOT 默认 ./kb_documents，按 user_id 分目录）。
+# 它们是用户资料，不进版本库；换机器要重新上传
+kb_documents/

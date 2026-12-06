@@ -53,6 +53,20 @@ export function notifyUnauthorized() {
   window.dispatchEvent(new CustomEvent('lm:unauthorized'))
 }
 
+/**
+ * 网关 / 反代层的错误没有业务 message，只有一个状态码，直接抛「响应体为空」
+ * 等于什么都没说。这里把常见状态码翻成人话：
+ * 502/503 基本都是网关当下找不到可用的后端实例（实例被心跳剔除、正在重启），
+ * 等几秒重试即可，不是用户操作错了。
+ */
+export function statusHint(status: number): string {
+  if (status === 413) return '文件超过服务器允许的上传大小，请拆分后再传'
+  if (status === 502 || status === 503) return '服务暂时不可用（后端实例正在重启或繁忙），等几秒再试'
+  if (status === 504) return '后端响应超时，等几秒再试'
+  if (status >= 400) return `请求失败（HTTP ${status}）`
+  return '请求失败'
+}
+
 function authHeaders(): Record<string, string> {
   const token = readToken()
   // 网关白名单内的接口（登录、注册、验证码）本来就不需要令牌，带了也无害
@@ -85,10 +99,10 @@ async function parse<T>(res: Response): Promise<T> {
     payload = text ? (JSON.parse(text) as ApiResult<T>) : null
   } catch {
     // 网关直接返回非 JSON（比如 502 的 HTML 错误页），保留状态码让调用方判断
-    throw new ApiError(res.status, `网关返回了非 JSON 响应（HTTP ${res.status}）`)
+    throw new ApiError(res.status, statusHint(res.status))
   }
 
-  if (!payload) throw new ApiError(res.status, '响应体为空')
+  if (!payload) throw new ApiError(res.status, statusHint(res.status))
   if (payload.code !== 200) throw new ApiError(payload.code, payload.message || '请求失败')
   return payload.data
 }

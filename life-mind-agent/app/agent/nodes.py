@@ -51,8 +51,11 @@ from sqlalchemy import Select, select, text
 
 from app.agent.prompts import (
     GATE_CARE_PROMPT,
+    GATE_KB_PROMPT,
+    KB_EXECUTION_PROMPT,
     PLANNER_BACKGROUND_TEMPLATE,
     PLANNER_CARE_PROMPT,
+    PLANNER_KB_PROMPT,
     VIOLATION_REPLY,
     SYSTEM_PROMPT_TEMPLATE,
     TASK_EXECUTION_SYSTEM_PROMPT,
@@ -68,10 +71,11 @@ from app.db.mysql.entities import AgentTaskEntity, ConversationEntity
 from app.db.mysql.session import session_scope
 from app.db.postgresql.session import get_store
 from app.db.redis.client import get_redis_client
-from app.rag.document_processor import llm_memory_processor
-from app.rag.embedding import embedding_docs
-from app.rag.vector_store import vector_store
+from app.rag.memory.document_processor import llm_memory_processor
+from app.rag.memory.embedding import embedding_docs
+from app.rag.memory.vector_store import vector_store
 from app.schemas.graph.state import State, TaskItem
+from app.services.v1.knowledge_base_service import kb_context_text
 from app.services.v1.session_service import DEFAULT_SESSION_TITLE, derive_title
 from app.util.any_to_str import user_memories_to_str, task_list_to_str, \
     task_list_to_executor_prompt, task_list_to_interrupted_str
@@ -206,18 +210,23 @@ async def delete_session_memory_since(user_id: int, conversation_id: int, create
 # ============================== 内部工具函数 ==================================
 
 
-async def _render_task_system_message(task_list: List[TaskItem]) -> SystemMessage:
+async def _render_task_system_message(task_list: List[TaskItem], kb_context: str = "") -> SystemMessage:
     """把当前任务清单渲染成执行层的那条系统消息（task_messages[0]）。
 
     planner 初始化、assemble 每装配一步都会调它，用当时的 task_list 重新渲染：
     未完成任务带 id / 状态，已完成任务带结果，执行层模型据此知道还能调哪些任务。
     同时注入现算的当前时间（{now}）——任务目标里的「明天下午三点」要靠它换算成绝对日期。
     返回全新的 SystemMessage（无 id），调用方整表替换 task_messages[0] 即可。
+
+    kb_context 非空时才注入知识库段落：这个会话传过资料，执行层才知道「问文档内容」
+    应当走 search_knowledge_base，而不是凭常识答或反问用户。空串时该段整段消失
+    （与关怀判据同一条原则：结构上不存在，不靠提示词说「不要用」）。
     """
     rendered = await TASK_EXECUTION_SYSTEM_PROMPT.ainvoke(
         {
             "now": _now_text(),
             "task_list": task_list_to_executor_prompt(task_list),
+            "kb": KB_EXECUTION_PROMPT.format(kb=kb_context) if kb_context else "",
         }
     )
     return SystemMessage(content=rendered.to_string())
@@ -605,17 +614,37 @@ async def load_plugin_context(state: State, config: RunnableConfig) -> Dict:
         config: 运行时配置，取 configurable.enabled_plugins（网关注入的 LifeMind-User-Plugins）。
 
     Returns:
-        dict: {"enabled_plugins": 原始逗号串, "plugin_board": 渲染好的说明书文本}
+        dict: {"enabled_plugins": 原始逗号串, "plugin_board": 渲染好的说明书文本,
+               "kb_context": 本会话知识库的文件清单（没有就是空串）}
     """
-    enabled_plugins = (config.get("configurable") or {}).get("enabled_plugins", "") or ""
+    configurable = config.get("configurable") or {}
+    enabled_plugins = configurable.get("enabled_plugins", "") or ""
     try:
         plugin_board = await render_plugin_board(enabled_plugins)
     except Exception as e:  # 说明书是增强信息，取不到也要让对话继续
         logger.warning("插件能力说明书渲染失败，本轮不带插件板块：%s: %s", type(e).__name__, e)
         plugin_board = ""
 
-    logger.info("本轮插件上下文装配完成：plugins=%r 板块%d字", enabled_plugins, len(plugin_board))
-    return {"enabled_plugins": enabled_plugins, "plugin_board": plugin_board}
+    # 知识库同样是「能力说明书」的一部分：它决定 gate 要不要把「问文档内容」判成任务、
+    # planner 要不要排一条检索任务、执行层要不要走 search_knowledge_base。
+    # 与插件板块一次装配、共享给下游，避免三个节点各查一次库。
+    kb_context = ""
+    user_id = configurable.get("user_id")
+    conversation_id = configurable.get("conversation_id") or configurable.get("thread_id")
+    if user_id not in (None, "") and conversation_id is not None:
+        try:
+            kb_context = await kb_context_text(user_id, conversation_id)
+        except Exception as e:  # 知识库是增强能力，取不到时本轮就当没有
+            logger.warning("知识库上下文装配失败，本轮不带知识库判据：%s: %s", type(e).__name__, e)
+            kb_context = ""
+
+    logger.info("本轮插件上下文装配完成：plugins=%r 板块%d字 知识库=%s",
+                enabled_plugins, len(plugin_board), "有" if kb_context else "无")
+    return {
+        "enabled_plugins": enabled_plugins,
+        "plugin_board": plugin_board,
+        "kb_context": kb_context,
+    }
 
 
 async def save_human_session_memory(state: State, config: RunnableConfig) -> dict:
@@ -771,7 +800,7 @@ async def run_tool(state: State, config: RunnableConfig) -> Dict:
                 {**tool_args, "state": state},
                 config=config,
             )
-            system_info = await _render_task_system_message(task_list)
+            system_info = await _render_task_system_message(task_list, state.kb_context)
             task_messages[0] = system_info
             messages.append(ToolMessage(tool_call_id=tool_id, content="已更新任务列表"))
             continue
@@ -995,6 +1024,10 @@ async def gate(state: State, config: RunnableConfig) -> Dict:
     gate_system = GATE_SYSTEM_PROMPT
     if care_available(state.enabled_plugins):
         gate_system += GATE_CARE_PROMPT
+    # 知识库判据同样按「有没有」整段拼：没传过资料的会话，这段不存在，
+    # 也就不会出现「用户问文档内容被判成任务、执行层却没有工具」的错位
+    if state.kb_context:
+        gate_system += GATE_KB_PROMPT.format(kb=state.kb_context)
     gate_messages = [
         SystemMessage(content=gate_system),
         *_gate_history(state.messages),
@@ -1129,7 +1162,7 @@ async def assemble(state: State) -> Dict:
                 # 让执行模型每步都看到最新的未完成/已完成分组和各自 id；其余执行流水原样保留。
                 # task_messages 无 reducer，整表覆盖；state.task_messages 为空时 rest 为空。
                 rest = state.task_messages[1:] if state.task_messages else []
-                system_message = await _render_task_system_message(tasks)
+                system_message = await _render_task_system_message(tasks, state.kb_context)
                 task_messages = [system_message, *rest, HumanMessage(
                     content=task.goal,
                 )]
@@ -1197,6 +1230,11 @@ async def planner(state: State,config: RunnableConfig) -> Dict:
     # 「没有工具可执行」的关怀任务（实测会滑向「建一条待办提醒你」，反而弹确认卡）。
     if care_available(state.enabled_plugins):
         planner_system += PLANNER_CARE_PROMPT
+
+    # 知识库判据：只在真的传过资料时给，规划器才知道「问文档内容」要排一条检索任务，
+    # 而不是排成「问用户要文件」或凭常识答
+    if state.kb_context:
+        planner_system += PLANNER_KB_PROMPT.format(kb=state.kb_context)
 
     background = _planner_background(state.messages)
     if background:
@@ -1266,7 +1304,7 @@ async def planner(state: State,config: RunnableConfig) -> Dict:
     # 初始化任务临时对话记忆。planner 是任务分支入口，这里 state.task_messages 通常是空的
     # （无需保留历史），所以直接以渲染好的系统消息作为第一条即可。旧写法是把静态文案用
     # [*state.task_messages, ...] 追加，现在文案改成带清单的模板，必须经 helper 渲染成 str。
-    system_message = await _render_task_system_message(task_list)
+    system_message = await _render_task_system_message(task_list, state.kb_context)
     task_messages = [system_message]
 
     # 一条任务都没排到：说明这轮不需要任何动作（planner 看过原话后判定无操作可做）。
@@ -1499,7 +1537,7 @@ async def check_step(state: State) -> Dict:
 
     # 用刚置好的最新清单热更新第一条系统消息，其余执行流水（含本条结果消息）保留。
     rest = state.task_messages[1:] if state.task_messages else []
-    system_message = await _render_task_system_message(task_list)
+    system_message = await _render_task_system_message(task_list, state.kb_context)
     task_messages = [system_message, *rest]
 
     return {

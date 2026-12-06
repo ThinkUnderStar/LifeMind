@@ -33,6 +33,7 @@ from app.agent.tools import (
     delete_user_memory,
     recall_memory,
     save_user_memory,
+    search_knowledge_base,
     update_tasks,
     web_search,
 )
@@ -47,6 +48,10 @@ BUILTIN_TOOLS: Tuple[BaseTool, ...] = (
     delete_user_memory,
     update_tasks,
     recall_memory,
+    # 本会话知识库检索：它不是插件服务（知识库是项目自带能力，不启用/停用），
+    # 但也只在「这个会话真的传过文件」时才有意义——可用性由 State.kb_context 控制，
+    # 判据只在有库时拼进提示词，见 prompts.GATE_KB_PROMPT。
+    search_knowledge_base,
     web_search,
 )
 
@@ -68,6 +73,9 @@ BUILTIN_SENSITIVE_TOOL_NAMES: FrozenSet[str] = frozenset({
 # 只影响进度文案，不进前端插件面板：这些工具不属于任何插件，`plugin_of_tool` 仍返回 None。
 BUILTIN_PROGRESS_LABELS: Dict[str, str] = {
     "web_search": "正在联网搜索…",
+    # 知识库检索要过一遍多查询改写 + 向量召回 + 交叉编码器精排，实测十几秒；
+    # 不推进度时前端只有占位文案，用户会以为停止按钮坏了
+    "search_knowledge_base": "正在查你上传的资料…",
 }
 
 # 服务插件工具：plugin_key → 该插件提供的工具。

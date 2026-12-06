@@ -12,6 +12,7 @@ import type {
   AgentTask,
   ApprovalPayload,
   Conversation,
+  KbInfo,
   Notice,
   PanelParams,
   PluginInfo,
@@ -20,6 +21,7 @@ import type {
   UiFrame,
   WorkspacePage,
 } from './types'
+import { getKnowledgeBase, setKnowledgeBaseEnabled } from '../api/kb'
 import { login as loginApi } from '../api/auth'
 import { listPlugins, setPluginEnabled } from '../api/plugin'
 import * as sessionApi from '../api/session'
@@ -84,6 +86,15 @@ interface StreamSnapshot {
   replyKey: string | null
   lastSeq: number
   pending: ApprovalPayload | null
+  /**
+   * 刷新那一刻还在跑的工具。
+   *
+   * 工具胶囊是「start 加进来、end 移出去」的增量状态，只活在后端帧流里。
+   * 刷新后从 lastSeq 续传，之前的 start 帧不会重放，胶囊就凭空消失了——
+   * 任务清单能回来是因为 tasks 帧是整表覆盖，而工具没有这样的整表帧。
+   * 所以这里把它一起存下来，恢复时原样摆回去。
+   */
+  liveTools: ToolFrame[]
 }
 
 export interface Toast {
@@ -173,6 +184,12 @@ export const state = reactive({
    * chat 时后端会强制走纯对话：gate 仍拦违规，但判出的任务一律不执行。
    */
   chatMode: 'work' as ChatMode,
+  /**
+   * 当前会话的知识库状态。null = 这个会话还没传过文件（后端没有 kb 行），
+   * 此时输入区不显示知识库胶囊——一枚永远点不亮的开关只会让人以为坏了。
+   * 有库时只关心 enabled（是否关联）；文件清单归知识库面板自己管。
+   */
+  kbInfo: null as KbInfo | null,
   /** 正在跑的工具，成对出现，start 时加、end 时移除 */
   liveTools: [] as ToolFrame[],
   pending: null as ApprovalPayload | null,
@@ -316,6 +333,7 @@ function saveSnapshot(run: SessionRun) {
     replyKey: run.replyKey,
     lastSeq: run.lastSeq,
     pending: run.pending,
+    liveTools: run.liveTools.map((t) => ({ ...t })),
   }
   writeSnapshots(map)
 }
@@ -433,9 +451,60 @@ export function toggleWebSearch() {
   setSessionPrefs(state.sessionId ?? 0, { webSearch: !prefs.webSearch })
 }
 
+/**
+ * 取当前会话的知识库状态（有没有库、是否关联）。
+ *
+ * 只读、可失败：知识库是增强能力，接口不通就当这个会话没有，绝不因为一次
+ * 旁路查询让对话开不起来。切换会话时迟到的响应不能写到新会话上，所以比对 id。
+ */
+export async function refreshKbInfo(): Promise<void> {
+  const sid = state.sessionId
+  if (!sid) {
+    state.kbInfo = null
+    return
+  }
+  try {
+    const data = await getKnowledgeBase(sid)
+    if (state.sessionId === sid) state.kbInfo = data.kb
+  } catch {
+    if (state.sessionId === sid) state.kbInfo = null
+  }
+}
+
+/**
+ * 由知识库面板直接写回状态：它本来就要拉一次全量（含文件清单），
+ * 再让 store 单独请求一遍没有意义。传 null 表示这个会话没有库了（清空/切走）。
+ */
+export function setKbInfo(info: KbInfo | null) {
+  state.kbInfo = info
+}
+
+/**
+ * 切当前会话是否关联知识库：只翻标志位，文件与向量都留着。
+ * 面板顶部那枚开关读的是它自己拉的数据，所以这里递增 panelEpoch 让它重取一次。
+ */
+export async function toggleKbLink(): Promise<void> {
+  const sid = state.sessionId
+  const info = state.kbInfo
+  if (!sid || !info) return
+  // 空库没有可检索的东西：只拦「打开」，关掉随时可以
+  if (!info.enabled && info.document_count === 0) {
+    toast('至少上传一个文件后才能关联知识库', 'error')
+    return
+  }
+  const next = !info.enabled
+  try {
+    const kb = await setKnowledgeBaseEnabled(sid, next)
+    if (state.sessionId === sid) state.kbInfo = kb
+    state.panelEpoch += 1
+    toast(next ? '知识库已关联到本会话' : '已取消关联，文件仍然保留')
+  } catch (error) {
+    toast(error instanceof Error ? error.message : '切换关联失败', 'error')
+  }
+}
+
 /** 切当前会话的信任程度：full 下敏感工具不弹确认卡，直接执行 */
-export function setAgentPermission(permission: AgentPermission) {
-  setSessionPrefs(state.sessionId ?? 0, { permission })
+export function setAgentPermission(permission: AgentPermission) {  setSessionPrefs(state.sessionId ?? 0, { permission })
 }
 
 /**
@@ -633,8 +702,9 @@ function syncPage() {
   const pluginKey = page?.kind === 'plugin' ? page.pluginKey : null
   const manifest = pluginKey ? resolvePlugin(pluginKey) : undefined
   state.activePlugin = pluginKey ?? ''
-  state.activeTab = page?.tab ?? manifest?.defaultTab ?? 'day'
-  state.panelParams = { ...(page?.params ?? {}) }
+  // 知识库页没有分段概念：把 activeTab 清空，插件面板 watch 到空值就不会误渲染
+  state.activeTab = page?.kind === 'kb' ? '' : page?.tab ?? manifest?.defaultTab ?? 'day'
+  state.panelParams = page?.kind === 'kb' ? {} : { ...(page?.params ?? {}) }
 }
 
 /** 面板内部可能改了分段或日期，切走前存回这一页 */
@@ -711,6 +781,30 @@ export function openPluginHere(pluginKey: string) {
   }
 }
 
+/**
+ * 打开本会话的知识库页。
+ *
+ * 知识库不是插件：它不属于 state.plugins、没有启停开关、也不进插件服务库，
+ * 所以单独一条入口。全工作区最多一张知识库页（面板自己跟着 state.sessionId 换数据），
+ * 切会话不需要另开页——多开几张只会让「我在看哪个会话的库」变得含糊。
+ */
+export function openKnowledgePage() {
+  const existing = state.workspacePages.find((p) => p.kind === 'kb')
+  if (existing) {
+    savePage()
+    state.workspacePage = existing.key
+  } else {
+    savePage()
+    const page: WorkspacePage = { key: nextPageKey(), kind: 'kb', pluginKey: null, label: '知识库' }
+    state.workspacePages.push(page)
+    state.workspacePage = page.key
+  }
+  state.workspaceOpen = true
+  persistPanelOpen()
+  syncPage()
+  state.panelEpoch += 1
+}
+
 export function selectWorkspacePage(key: string) {
   if (key === state.workspacePage || !state.workspacePages.some((p) => p.key === key)) return
   savePage()
@@ -719,9 +813,9 @@ export function selectWorkspacePage(key: string) {
   state.panelEpoch += 1
 }
 
-/** 工作区默认页 = 没绑定插件的空白页（显示插件列表那张） */
+/** 工作区默认页 = 没绑定插件的空白页（显示插件列表那张）。知识库页不算默认页 */
 function isDefaultPage(page: WorkspacePage | undefined): boolean {
-  return !!page && !page.pluginKey
+  return !!page && page.kind === 'plugin' && !page.pluginKey
 }
 
 /**
@@ -868,6 +962,8 @@ export async function newSession(): Promise<void> {
   state.webSearch = draft.webSearch
   state.agentPermission = draft.permission
   state.chatMode = draft.chatMode
+  // 新会话还没有知识库行（后端首传才建），输入区那枚胶囊先不出现
+  state.kbInfo = null
 }
 
 /**
@@ -1137,6 +1233,9 @@ export async function openSession(id: number, silent = false): Promise<boolean> 
   state.webSearch = prefs.webSearch
   state.agentPermission = prefs.permission
   state.chatMode = prefs.chatMode
+  // 知识库状态也跟会话走：没传过文件时 kbInfo 为 null，输入区那枚胶囊就退成「去传资料」。
+  // 不 await：它只是给输入区一个开关，晚几百毫秒出现不影响这一轮对话。
+  void refreshKbInfo()
 
   // 回到还有自己在跑的那一轮：直接用它攒下的数组，不重新拉历史（会把没落库的半截冲掉）
   const run = runs.get(id)
@@ -1338,6 +1437,9 @@ function handleEvent(evt: SseEvent, replyKey: string | null, sid: number) {
       } else {
         run.liveTools = run.liveTools.filter((t) => t.id !== evt.data.id)
       }
+      // 工具进出也要落快照：只在 text 帧存的话，一个长工具跑在第一个字之前，
+      // 那段时间刷新就把这枚胶囊丢了（pagehide 能兜住一部分，但节流窗口内不保险）
+      scheduleSnapshot()
       break
 
     case 'ui':
@@ -1366,6 +1468,9 @@ function handleEvent(evt: SseEvent, replyKey: string | null, sid: number) {
       // done 帧到了就说明这一轮真的结束了，这里立即关掉，按钮马上变回发送态，
       // 不等连接关闭的那一小段延迟（用户看到的是「回复完了按钮还红着」）。
       run.streaming = false
+      // 一轮结束不可能还有工具在跑：正常靠 tool end 帧清，但刷新恢复回来的胶囊
+      // 万一对应那对 end 帧已经过去了（不在重放区间），这里兜底收掉，别留个假进度
+      run.liveTools = []
       // 同步到 state：对账 reconcileReplyOnce 第一件事就是查 state.streaming，
       // 不同步的话它会一直以为「还在流式」而跳过，直到 finally 才更新——
       // 那点延迟足以让 stop() 挂的定时器档位全部错过，中断回复就补不回来。
@@ -2061,7 +2166,8 @@ async function restoreSnapshot(sid: number): Promise<void> {
     replyKey: snap.replyKey,
     lastSeq: snap.lastSeq,
     pending: snap.pending,
-    liveTools: [],
+    // 旧快照没有这个字段，兜底成空数组；有的话原样摆回去，胶囊接着转
+    liveTools: (snap.liveTools ?? []).map((t) => ({ ...t })),
     streaming: true,
     aborted: false,
     controller: null,
@@ -2097,6 +2203,8 @@ async function restoreSnapshot(sid: number): Promise<void> {
     if (reply && reply.content) reply.streaming = false
     run.replyKey = null
     run.streaming = false
+    // 重连也结束了：不管有没有收到 done，工具胶囊都不能留在界面上空转
+    run.liveTools = []
     run.controller = null
     runs.delete(sid)
     // 续流期间 handleEvent 的节流又把快照写回来了，这里彻底删掉，

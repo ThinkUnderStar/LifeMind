@@ -8,7 +8,7 @@
  * 是这类界面最烦人的一处。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
-import { loadOlder, rewrite, send, setAgentPermission, setChatMode, state, stop, stopAndSend, toast, toggleWebSearch } from '../core/store'
+import { loadOlder, openKnowledgePage, rewrite, send, setAgentPermission, setChatMode, state, stop, stopAndSend, toast, toggleKbLink, toggleWebSearch } from '../core/store'
 import type { UiMessage } from '../core/store'
 import type { ChatMode } from '../api/chat'
 import ApprovalCard from '../components/ApprovalCard.vue'
@@ -45,6 +45,48 @@ const modeOpen = ref(false)
 function pickMode(value: ChatMode) {
   setChatMode(value)
   modeOpen.value = false
+}
+
+/**
+ * 知识库胶囊：常驻显示，但一个按钮两种含义。
+ *
+ * - 这个会话已经有资料（后端有 kb 行）→ 切换「本会话要不要检索它」；
+ * - 还没有资料 → 弹一条「至少上传一个文件后才能关联」，同时打开知识库页去传。
+ *
+ * 之前只在有资料时才显示，结果新会话里这枚胶囊整个消失，唯一的入口藏进工作区，
+ * 用户根本找不到「关联开关在哪」。宁可多一枚点得动的胶囊，也不要一个看不见的入口。
+ *
+ * 纯对话模式下它一定用不了：那条线走 responder、不绑任何工具，`search_knowledge_base`
+ * 根本调不到。所以和联网同一套口径——按钮留着但压暗，点一下说清怎么用，别让人以为
+ * 「已经关联了怎么还查不到」。
+ */
+const kbLinked = computed(() => state.kbInfo?.enabled === true)
+/** 纯对话模式下知识库不可用（联网同理），只做视觉与提示，不改后端关联状态 */
+const kbUnusable = computed(() => state.chatMode === 'chat')
+
+const kbTitle = computed(() => {
+  if (kbUnusable.value) return '纯对话模式不支持知识库，切到工作模式再用'
+  const info = state.kbInfo
+  if (!info) return '本会话还没有资料：点一下打开知识库上传，之后对话里可以直接查'
+  if (info.enabled) return `本会话已关联知识库（${info.document_count} 个文件），对话里可以直接查`
+  return '本会话未关联知识库：文件都还在，只是对话里不再检索，点一下恢复'
+})
+
+function onKbPill() {
+  // 纯对话先拦：只拦「要用」（上传 / 关联），已经关联的仍允许点掉，
+  // 否则用户会被一个既关不掉又用不了的开关困住
+  if (kbUnusable.value && !(state.kbInfo?.enabled && state.kbInfo.document_count > 0)) {
+    toast('纯对话模式不支持知识库，切到工作模式再用', 'info')
+    return
+  }
+  // 没有库就等于没有可关联的东西：不能静悄悄地把人带走，要先说清「为什么点不亮」，
+  // 再顺手把知识库页打开——那是唯一能传文件的地方，光提示一句等于让人自己找路
+  if (!state.kbInfo || state.kbInfo.document_count === 0) {
+    toast('至少上传一个文件后才能关联知识库', 'error')
+    openKnowledgePage()
+    return
+  }
+  void toggleKbLink()
 }
 
 /**
@@ -710,7 +752,7 @@ function autoGrow(event: Event) {
 
             <button
               class="web-toggle"
-              :class="{ on: state.webSearch }"
+              :class="{ on: state.webSearch, muted: state.chatMode === 'chat' && !state.webSearch }"
               type="button"
               :aria-pressed="state.webSearch"
               :title="state.chatMode === 'chat'
@@ -720,6 +762,20 @@ function autoGrow(event: Event) {
             >
               <UiIcon name="globe" :size="15" />
               <span>联网</span>
+            </button>
+
+            <!-- 知识库：项目自带能力，不是可启停的插件，所以和联网并排放在「本会话能力」这一组。
+                 常驻显示（哪怕这个会话还没传过文件），没资料时点它是「去传资料」 -->
+            <button
+              class="kb-toggle"
+              :class="{ on: kbLinked, idle: !state.kbInfo, muted: kbUnusable }"
+              type="button"
+              :aria-pressed="kbLinked"
+              :title="kbTitle"
+              @click="onKbPill"
+            >
+              <UiIcon name="list" :size="14" />
+              <span>知识库</span>
             </button>
 
             <!-- 信任程度按会话独立；full 下敏感工具不弹确认卡直接执行 -->
@@ -1018,117 +1074,8 @@ function autoGrow(event: Event) {
   color: var(--ink-soft);
 }
 
-/* ============ Markdown 正文 ============
-   .body 的 white-space:pre-wrap 是给纯文本用户消息留的，markdown 渲染出的 HTML
-   要恢复默认空白处理，否则标签间的换行会被显示成多余空行。 */
-.md {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.md > :first-child {
-  margin-top: 0;
-}
-
-.md > :last-child {
-  margin-bottom: 0;
-}
-
-.md p,
-.md ul,
-.md ol,
-.md blockquote,
-.md pre,
-.md table {
-  margin: 0.6em 0;
-}
-
-.md h1,
-.md h2,
-.md h3,
-.md h4 {
-  margin: 1em 0 0.5em;
-  font-weight: 600;
-  line-height: 1.35;
-  letter-spacing: -0.01em;
-}
-
-.md h1 { font-size: 1.4em; }
-.md h2 { font-size: 1.25em; }
-.md h3 { font-size: 1.12em; }
-
-.md ul,
-.md ol {
-  padding-left: 1.5em;
-}
-
-.md ul { list-style: disc; }
-.md ol { list-style: decimal; }
-.md li { margin: 0.2em 0; }
-.md li > p { margin: 0; }
-
-.md strong { font-weight: 650; color: var(--ink); }
-
-.md em { font-style: italic; }
-
-.md a {
-  color: var(--signal);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.md a:hover { color: var(--signal-deep); }
-
-.md code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.9em;
-  padding: 0.15em 0.4em;
-  border-radius: 4px;
-  background: var(--paper-sunken);
-  color: var(--ink);
-}
-
-.md pre {
-  padding: 12px 14px;
-  border: 1px solid var(--rule);
-  border-radius: var(--r-md);
-  background: var(--paper-sunken);
-  overflow-x: auto;
-  line-height: 1.55;
-}
-
-.md pre code {
-  padding: 0;
-  background: none;
-  border-radius: 0;
-  font-size: 0.88em;
-}
-
-.md blockquote {
-  padding-left: 0.9em;
-  border-left: 3px solid var(--signal-line);
-  color: var(--ink-soft);
-}
-
-.md hr {
-  margin: 1em 0;
-  border: 0;
-  border-top: 1px solid var(--rule);
-}
-
-.md table {
-  border-collapse: collapse;
-  font-size: 0.92em;
-}
-
-.md th,
-.md td {
-  padding: 6px 10px;
-  border: 1px solid var(--rule);
-  text-align: left;
-}
-
-.md th { background: var(--paper-sunken); font-weight: 600; }
+/* Markdown 正文样式已移到 styles/markdown.css：v-html 插入的节点拿不到 scoped
+   的 data-v 属性，留在这里的规则一条都不会生效（列表曾因此没有圆点与缩进）。 */
 
 .thinking {
   display: inline-flex;
@@ -1342,6 +1289,55 @@ function autoGrow(event: Event) {
 
 .web-toggle.on:hover {
   background: var(--signal-deep);
+}
+
+/* 纯对话模式开不了联网：和知识库一起压暗，两枚能力胶囊在这个模式下都不该亮 */
+.web-toggle.muted {
+  opacity: 0.5;
+}
+
+/* 知识库：常驻。关联时用浅底 + 主色字，比联网的实心轻一档——
+   联网是「这轮会不会上网」的强信号，知识库只说明「资料在手边」，不该抢同一级注意力。
+   还没传过资料时用虚线边，一眼看出这格是空的、点了能填，而不是一个坏掉的开关 */
+.kb-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--t-sm);
+  line-height: 1.6;
+  white-space: nowrap;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+    background var(--dur) var(--ease);
+}
+
+.kb-toggle.idle {
+  border-style: dashed;
+}
+
+/* 纯对话模式：这枚胶囊一定用不了（responder 不绑任何工具），压暗成「看得见但点不亮」，
+   和联网同一套处理，别让人以为关联了却查不到 */
+.kb-toggle.muted {
+  opacity: 0.5;
+}
+
+.kb-toggle:hover:not(.on) {
+  color: var(--ink);
+  border-color: var(--signal-line);
+}
+
+.kb-toggle.on {
+  color: var(--signal);
+  border-color: var(--signal-line);
+  background: var(--signal-soft);
+}
+
+.kb-toggle.on:hover {
+  border-color: var(--signal);
 }
 
 /* 信任程度与运行模式：联网旁边两枚胶囊，都是按会话存的偏好。菜单只两档，点开即选，不写解释小字 */

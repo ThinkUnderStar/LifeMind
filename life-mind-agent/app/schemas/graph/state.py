@@ -61,6 +61,11 @@ class State(BaseModel):
     # 由 load_plugin_context 一次渲染后放进 State，context_build / planner 直接取用；
     # 一轮内只拉一次，且 plugin_board 内部还有 60 秒缓存，正常轮次不产生额外请求。
     plugin_board: str = ""
+    # 本会话知识库的渲染文本（「已绑定知识库，里面有《xx.pdf》…」）。
+    # 由 load_plugin_context 在 gate 之前一次装配；空串表示这个会话还没传过可用的资料，
+    # 此时 gate / planner / 执行层的知识库判据整段不出现（而不是写「不要用」——小模型不遵守否定约束）。
+    # 与 enabled_plugins 的区别：知识库是项目自带能力，不是可启停的插件，所以单独一个字段。
+    kb_context: str = ""
     # 本轮是否已被用户中断：三个检查点（gate/planner/llm_node）检测到 Redis 停止信号时置 True，
     # 各条件边据此返回 END 截断正常链，避免 Command 的 goto 与原边并行跑出两条回复。
     # 只在单轮内有效，不跨会话留存（checkpoint 里随本轮结束收口）。

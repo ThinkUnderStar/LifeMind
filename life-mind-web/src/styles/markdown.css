@@ -1,0 +1,137 @@
+/* ============ Markdown 正文样式 ============
+   为什么放在全局而不是 ChatColumn 的 scoped 样式里：
+   AI 回复是用 v-html 插入的，这些节点由 marked 在运行时生成，拿不到组件的
+   data-v 属性，scoped 选择器（.md p[data-v-xxx]）一个都命中不了。结果就是
+   base.css 里的 `ul, ol { list-style: none; padding: 0; margin: 0 }` 成了唯一
+   生效的规则——模型明明输出了分点，用户看到的却是一坨没有圆点、没有缩进的
+   密排文字（「连分点都不分」就是这么来的）。
+
+   所以这组规则必须是全局的，且以 .md 为前缀限定作用范围，不会影响其他组件。
+   .body 的 white-space: pre-wrap 是给纯文本用户消息留的，markdown 渲染出的
+   HTML 要恢复默认空白处理，否则标签间的换行会被显示成多余空行。 */
+.md {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 消息容器同时带 .body（那里是给纯文本用户消息写的 pre-wrap），两者特异性相同，
+   加载顺序一变就会被覆盖成 pre-wrap，markdown 标签间的换行会显示成多余空行。
+   这里抬一级特异性钉死，不依赖打包顺序。 */
+.body.md {
+  white-space: normal;
+}
+
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+.md p,
+.md ul,
+.md ol,
+.md blockquote,
+.md pre,
+.md table {
+  margin: 0.6em 0;
+}
+
+.md h1,
+.md h2,
+.md h3,
+.md h4 {
+  margin: 1em 0 0.5em;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.md h1 { font-size: 1.4em; }
+.md h2 { font-size: 1.25em; }
+.md h3 { font-size: 1.12em; }
+
+/* 列表要显式恢复：base.css 的全局 reset 把它们清成零缩进无符号，
+   只靠 markdown 的 <ul>/<li> 结构在视觉上完全看不出来 */
+.md ul,
+.md ol {
+  padding-left: 1.5em;
+}
+
+.md ul { list-style: disc; }
+.md ol { list-style: decimal; }
+.md li { margin: 0.2em 0; }
+.md li > p { margin: 0; }
+
+/* 嵌套一层（例如「职责」下面再列细节）时给个更紧凑的行距与更小的点，
+   否则三层嵌套的列表会占掉半屏 */
+.md li > ul,
+.md li > ol {
+  margin: 0.2em 0;
+}
+
+.md li > ul { list-style: circle; }
+
+.md strong { font-weight: 650; color: var(--ink); }
+
+.md em { font-style: italic; }
+
+.md a {
+  color: var(--signal);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md a:hover { color: var(--signal-deep); }
+
+.md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 0.15em 0.4em;
+  border-radius: 4px;
+  background: var(--paper-sunken);
+  color: var(--ink);
+}
+
+.md pre {
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-md);
+  background: var(--paper-sunken);
+  overflow-x: auto;
+  line-height: 1.55;
+}
+
+.md pre code {
+  padding: 0;
+  background: none;
+  border-radius: 0;
+  font-size: 0.88em;
+}
+
+.md blockquote {
+  padding-left: 0.9em;
+  border-left: 3px solid var(--signal-line);
+  color: var(--ink-soft);
+}
+
+.md hr {
+  margin: 1em 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.md table {
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.md th,
+.md td {
+  padding: 6px 10px;
+  border: 1px solid var(--rule);
+  text-align: left;
+}
+
+.md th { background: var(--paper-sunken); font-weight: 600; }
