@@ -54,4 +54,24 @@ import { state } from '../core/store'
   opacity: 0;
   transform: translateY(4px);
 }
+
+/*
+ * 手机上挪到屏幕下三分之一处：顶部 64px 正好压在页头下的第一行操作按钮上
+ * （知识库的「已关联 / 清空 / 上传文件」实测被整条盖住），
+ * 贴底又会压住对话页的输入框，所以悬在两者之间的空白带上。
+ * 桌面维持右上角。
+ */
+@media (max-width: 720px) {
+  .stack {
+    top: auto;
+    bottom: 22vh;
+    left: var(--s4);
+    right: var(--s4);
+    align-items: flex-end;
+  }
+
+  .toast {
+    max-width: 100%;
+  }
+}
 </style>

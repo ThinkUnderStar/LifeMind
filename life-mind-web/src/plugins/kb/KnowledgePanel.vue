@@ -26,6 +26,7 @@ import {
 } from '../../api/kb'
 import type { KbDocument, KbInfo } from '../../core/types'
 import UiIcon from '../../components/UiIcon.vue'
+import { isMobile } from '../../core/viewport'
 
 /** 与后端 document_processor 的能力边界一致，三处（这里、后端服务、解析器）必须同一份 */
 const ACCEPT = '.pdf,.docx,.txt,.md'
@@ -222,9 +223,14 @@ onUnmounted(stopPolling)
 </script>
 
 <template>
-  <section class="kb">
-    <header class="head">
-      <div class="titles">
+  <section class="kb" :data-mobile="isMobile">
+    <!--
+      手机上页头已经写着「知识库」，这里不再重复大标题；
+      长说明也一并收掉——它和右侧三个胶囊抢同一行宽度，会把正文压成 84px 宽的一列（每行 4 个字）。
+      空库时连操作行也不渲染：空态里已经有一个明确的上传入口，两处按钮只会让人犹豫点哪个。
+    -->
+    <header v-if="!isMobile || documents.length" class="head">
+      <div v-if="!isMobile" class="titles">
         <h2>知识库</h2>
         <p>
           这个会话可以带一份资料，随时可以取消关联——文件会留着，只是对话里不再查。
@@ -266,11 +272,19 @@ onUnmounted(stopPolling)
       当前是纯对话模式：这条线不调用任何工具，知识库不会被检索。切到工作模式后自动恢复。
     </div>
 
-    <div v-if="!hasSession" class="hint">先开一条会话，再来传资料。</div>
+    <div v-if="!hasSession" class="hint">
+      <span v-if="isMobile" class="empty-mark"><UiIcon name="list" :size="22" /></span>
+      <template v-if="isMobile">
+        <p class="empty-title">先开一条会话</p>
+        <p class="empty-desc">资料是跟着会话走的。去下面的「会话」开一条，再回来传。</p>
+      </template>
+      <template v-else>先开一条会话，再来传资料。</template>
+    </div>
 
     <div v-else-if="loading" class="hint">正在读取…</div>
 
     <div v-else-if="!documents.length" class="empty">
+      <span v-if="isMobile" class="empty-mark"><UiIcon name="list" :size="22" /></span>
       <p class="empty-title">还没有文件</p>
       <p class="empty-desc">
         支持 PDF、Word（docx）、纯文本与 Markdown，单个不超过 {{ MAX_MB }}MB。
@@ -329,11 +343,25 @@ onUnmounted(stopPolling)
   padding: var(--s6) var(--s5);
 }
 
+/*
+ * 标题区和操作区并排，但**允许换行**。
+ *
+ * 原来这里是死并排：面板只有 372px（去掉内边距 324px），三个胶囊要 242px，
+ * 留给说明文字的只剩 66px —— 正文被压成每行 4 个字的竖条，手机上更窄。
+ * 给 titles 一个 240px 的 flex-basis：放得下就并排，放不下就整块下沉，
+ * 说明文字始终能拿到整行宽度。
+ */
 .head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--s4);
+  gap: var(--s3) var(--s4);
+}
+
+.titles {
+  flex: 1 1 240px;
+  min-width: 0;
 }
 
 .titles h2 {
@@ -581,5 +609,176 @@ onUnmounted(stopPolling)
   margin-top: var(--s4);
   font-size: var(--t-xs);
   color: var(--muted-soft);
+}
+
+/* ============================================================
+ * 移动端（≤720px）
+ *
+ * 桌面版是「标题 + 长说明」在左、「三个胶囊」在右的横排。到手机上宽度不够，
+ * 两边抢同一行会把说明压成 84px 宽的一列（每行 4 个字），这是最难看的地方。
+ * 所以移动端换一套排法，而不是把桌面版缩小：
+ *   1. 不重复标题（页头已经有「知识库」）；
+ *   2. 操作独占一行，状态在左、上传推到最右；
+ *   3. 文件行改顶对齐两段式，长文件名两行截断，删除键放大到 30px。
+ * 样式全部挂在 [data-mobile='true'] 下，桌面端一个选择器都不命中。
+ * ============================================================ */
+.kb[data-mobile='true'] {
+  padding: var(--s4);
+}
+
+.kb[data-mobile='true'] .head {
+  justify-content: flex-start;
+}
+
+/* 操作行吃满宽度：三枚胶囊本来只有 254px，剩下 100px 用来把「上传文件」顶到右边 */
+.kb[data-mobile='true'] .ops {
+  width: 100%;
+  gap: 6px;
+}
+
+.kb[data-mobile='true'] .ops .cta {
+  margin-left: auto;
+}
+
+/* 36px 是触屏上「一眼能点中」的下限，桌面保持 32px */
+.kb[data-mobile='true'] .cta,
+.kb[data-mobile='true'] .ghost,
+.kb[data-mobile='true'] .link-toggle {
+  height: 36px;
+  padding: 0 13px;
+  font-size: var(--t-sm);
+}
+
+.kb[data-mobile='true'] .off-hint {
+  margin-top: var(--s3);
+  padding: 10px 12px;
+}
+
+.kb[data-mobile='true'] .list {
+  margin-top: var(--s4);
+}
+
+/*
+ * 顶对齐而不是居中：解析失败的说明可能有两三行，居中会把文件类型标签
+ * 吊在行中间，看起来像另一个元素的角标。
+ */
+.kb[data-mobile='true'] .row {
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 0;
+}
+
+.kb[data-mobile='true'] .ext {
+  margin-top: 1px;
+  min-width: 44px;
+  padding: 3px 6px;
+}
+
+/* 文件名在手机上允许两行：一行只剩 200px，长文件名会被截得看不出是什么。
+   -webkit-line-clamp 必须配 overflow:hidden，否则既不截断、盒子高度还会塌成 0，
+   文字直接溢到下一行上去（实测行与行叠在一起）。 */
+.kb[data-mobile='true'] .name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  line-height: 1.45;
+  font-size: var(--t-sm);
+}
+
+.kb[data-mobile='true'] .sub {
+  margin-top: 2px;
+  line-height: 1.5;
+  /* 后端把异常原文塞进了 error_msg，里面带本地路径，没有断点会横向撑破 */
+  overflow-wrap: anywhere;
+}
+
+/*
+ * 失败原因在手机上只留两行：完整堆栈是给开发看的，用户只要知道「没入库」。
+ * 只在失败行上开 clamp——正常行里有「解析中」那个 inline-flex 小转圈，
+ * 套进 -webkit-box 会被拉变形。
+ */
+.kb[data-mobile='true'] .row[data-failed='true'] .sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.kb[data-mobile='true'] .del {
+  width: 30px;
+  height: 30px;
+  margin-top: -3px;
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.kb[data-mobile='true'] .foot {
+  margin-top: var(--s3);
+  padding-bottom: var(--s2);
+}
+
+/* 空态：手机上是「第一次打开」的主要界面，居中 + 一个明确的按钮 */
+.kb[data-mobile='true'] .empty {
+  margin-top: var(--s6);
+  padding: var(--s6) var(--s4);
+  border-style: dashed;
+  text-align: center;
+}
+
+.kb[data-mobile='true'] .empty-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: var(--s3);
+  border-radius: 50%;
+  background: var(--paper-sunken);
+  color: var(--muted);
+}
+
+.kb[data-mobile='true'] .empty-title {
+  font-size: var(--t-md);
+}
+
+.kb[data-mobile='true'] .empty-desc {
+  margin: 8px auto var(--s5);
+  max-width: 30ch;
+  text-align: center;
+}
+
+.kb[data-mobile='true'] .empty .cta {
+  height: 40px;
+  padding: 0 20px;
+}
+
+.kb[data-mobile='true'] .hint {
+  margin-top: var(--s6);
+  text-align: center;
+}
+
+.kb[data-mobile='true'] .hint .empty-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: var(--s3);
+  border-radius: 50%;
+  background: var(--paper-sunken);
+  color: var(--muted);
+}
+
+.kb[data-mobile='true'] .hint .empty-title {
+  font-size: var(--t-md);
+  color: var(--ink);
+}
+
+.kb[data-mobile='true'] .hint .empty-desc {
+  margin: 8px auto 0;
+  max-width: 26ch;
+  text-align: center;
 }
 </style>
