@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LifeMind · 系统结构与 Agent 工作流</title>
+<style>
+:root{
+  --bg:#fbfbfa; --panel:#fff; --ink:#17181a; --ink-soft:#45463f; --muted:#7b7c77;
+  --rule:#e4e4df; --rule-strong:#cfcfc8; --canvas:#fdfdfc;
+  --accent:#2f5d50; --accent-soft:#eef2f0; --edge:#8b928c;
+  --entry:#e5f0fb; --entry-s:#3f6fa8;
+  --mem:#e0f3ea; --mem-s:#2f8a63;
+  --task:#fbeed4; --task-s:#a8761f;
+  --tool:#eeebfb; --tool-s:#6b5fc0;
+  --end:#eef2f0; --end-s:#2f5d50;
+  --viol:#f7eeeb; --viol-s:#b4472e;
+  --term:#f0f0ec; --term-s:#8a887d;
+  --node-text:#17181a; --node-sub:#5f6b64;
+  --code-bg:#f6f6f3;
+}
+body.dark{
+  --bg:#141517; --panel:#1c1e20; --ink:#e9eae6; --ink-soft:#c2c4bd; --muted:#8d908a;
+  --rule:#34373a; --rule-strong:#4b4f53; --canvas:#17191b;
+  --accent:#d8dad5; --accent-soft:#26292b; --edge:#7d8489;
+  --entry:#15304a; --entry-s:#85b7eb;
+  --mem:#123a2f; --mem-s:#5dcaa5;
+  --task:#3d2e12; --task-s:#fac775;
+  --tool:#2b2758; --tool-s:#afa9ec;
+  --end:#1f3a31; --end-s:#7fc6a6;
+  --viol:#3d221e; --viol-s:#e08a72;
+  --term:#2b2d2f; --term-s:#a8aaa4;
+  --node-text:#f0f2ee; --node-sub:#aeb8b0;
+  --code-bg:#202325;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);line-height:1.65;
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+header{padding:38px 44px 6px}
+.kicker{font-size:11px;letter-spacing:.22em;color:var(--muted);font-family:ui-monospace,Consolas,monospace}
+h1{font-size:28px;font-weight:500;letter-spacing:-.02em;margin:10px 0 12px}
+.sub{max-width:940px;font-size:13px;color:var(--muted);margin:0}
+.sub code,.card code,.tree code{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--ink-soft)}
+.stats{display:flex;flex-wrap:wrap;gap:10px;margin:22px 0 0}
+.stat{border:1px solid var(--rule);border-radius:10px;padding:8px 14px;min-width:104px}
+.stat b{display:block;font-size:19px;font-weight:600;letter-spacing:-.01em;line-height:1.3}
+.stat span{font-size:11px;color:var(--muted)}
+
+nav.tabs{position:sticky;top:0;z-index:20;display:flex;gap:6px;padding:14px 44px;
+  background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);
+  border-bottom:1px solid var(--rule)}
+nav.tabs a{font-size:12.5px;color:var(--muted);text-decoration:none;padding:6px 14px;border-radius:999px;border:1px solid transparent}
+nav.tabs a:hover{color:var(--accent);background:var(--accent-soft)}
+nav.tabs .sp{flex:1}
+nav.tabs button{background:transparent;color:var(--ink-soft);border:1px solid var(--rule-strong);
+  border-radius:999px;padding:6px 15px;font-size:12px;cursor:pointer;font-family:inherit;transition:.15s}
+nav.tabs button:hover{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+
+main{padding:0 44px 60px}
+section{padding-top:38px}
+h2{font-size:16px;font-weight:600;margin:0 0 6px;display:flex;align-items:baseline;gap:10px}
+h2 em{font-style:normal;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--muted);letter-spacing:.14em}
+.lede{font-size:12.5px;color:var(--muted);margin:0 0 18px;max-width:900px}
+
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:14px;padding:20px}
+.panel svg{display:block;margin:0 auto;max-width:100%;height:auto}
+.grid2{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px;margin-top:16px}
+@media (max-width:1000px){.grid2{grid-template-columns:1fr}}
+
+.tree{margin:0;font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.95;
+  color:var(--ink-soft);white-space:pre;overflow-x:auto}
+.tree .d{color:var(--accent);font-weight:600}
+.tree .c{color:var(--muted)}
+.tree .n{color:var(--ink)}
+
+.caption{font-size:11.5px;color:var(--muted);margin:12px 2px 0;line-height:1.85}
+.caption b{color:var(--ink-soft);font-weight:600}
+
+/* ---------- 工作流 ---------- */
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
+.toolbar button{background:transparent;color:var(--ink-soft);border:1px solid var(--rule-strong);
+  border-radius:999px;padding:6px 15px;font-size:12px;cursor:pointer;font-family:inherit;transition:.15s}
+.toolbar button:hover{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+.scale{font-size:12px;color:var(--muted);min-width:46px;text-align:center;font-family:ui-monospace,Consolas,monospace}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:11.5px;color:var(--muted);margin:0 0 12px}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block;border:1px solid;margin-right:6px;vertical-align:-1px}
+.viewport{background:var(--panel);border:1px solid var(--rule);border-radius:14px;padding:14px;overflow:auto}
+#flowSvg{display:block;margin:0 auto;transform-origin:top center}
+
+.edge{fill:none;stroke:var(--edge);stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.edge.loop{stroke-dasharray:6 5;opacity:.9}
+.edge.stop{stroke:var(--viol-s);stroke-width:1.5;stroke-dasharray:3 4}
+.arrowhead{fill:var(--edge)}
+.arrowhead.stop{fill:var(--viol-s)}
+.edge-label{font-size:10.5px;fill:var(--muted);font-family:system-ui,"Microsoft YaHei",sans-serif}
+.edge-label.hot{fill:var(--task-s)}
+.edge-label.viol{fill:var(--viol-s)}
+.badge circle{fill:var(--panel);stroke:var(--edge);stroke-width:1.3}
+.badge text{font-size:9.5px;font-weight:700;fill:var(--ink-soft);text-anchor:middle;
+  font-family:ui-monospace,Consolas,monospace}
+.node rect{stroke-width:1.5}
+.node.z-entry rect{fill:var(--entry);stroke:var(--entry-s)}
+.node.z-mem rect{fill:var(--mem);stroke:var(--mem-s)}
+.node.z-task rect{fill:var(--task);stroke:var(--task-s)}
+.node.z-tool rect{fill:var(--tool);stroke:var(--tool-s)}
+.node.z-end rect{fill:var(--end);stroke:var(--end-s)}
+.node.z-viol rect{fill:var(--viol);stroke:var(--viol-s)}
+.node.z-stop rect{fill:var(--viol);stroke:var(--viol-s);stroke-dasharray:5 3}
+.node.term rect{fill:var(--term);stroke:var(--term-s)}
+.n-zone{font-size:9.5px;fill:var(--node-sub);text-anchor:middle;letter-spacing:.02em}
+.n-code{font-size:11.5px;font-weight:600;fill:var(--node-text);text-anchor:middle;
+  font-family:ui-monospace,Consolas,monospace}
+.n-cn{font-size:10.5px;fill:var(--node-sub);text-anchor:middle}
+.n-term{font-size:12px;font-weight:600;fill:var(--node-text);text-anchor:middle;letter-spacing:1px;
+  font-family:ui-monospace,Consolas,monospace}
+.seq circle{fill:var(--panel);stroke:var(--edge);stroke-width:1.2}
+.seq text{font-size:9px;font-weight:700;fill:var(--ink-soft);text-anchor:middle;
+  font-family:ui-monospace,Consolas,monospace}
+.pill{fill:var(--panel);stroke:var(--viol-s);stroke-width:1.4;stroke-dasharray:4 3}
+.pill-t{font-size:10.5px;fill:var(--viol-s);text-anchor:middle}
+.canvas{fill:var(--canvas)}
+
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin-top:18px}
+.card{border:1px solid var(--rule);border-radius:12px;padding:16px 18px;background:var(--panel)}
+.card h3{font-size:12.5px;font-weight:600;margin:0 0 8px;display:flex;align-items:center;gap:8px}
+.card h3 i{width:9px;height:9px;border-radius:3px;display:inline-block;border:1px solid}
+.card p{margin:0;font-size:11.5px;color:var(--muted);line-height:1.9}
+.card p+p{margin-top:8px}
+footer{padding:6px 44px 44px;font-size:11px;color:var(--muted);line-height:1.9}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="kicker">LIFEMIND / SYSTEM MAP</div>
+  <h1>系统结构与 Agent 工作流</h1>
+  <p class="sub">
+    上图回答「这个项目由什么组成」，下图回答「一句话进来之后，它在图里怎么走」。
+    所有节点、条件边、回落路径均按 <code>life-mind-agent/app/agent/graph.py</code> 的当前代码绘制，不含示意性虚构节点。
+  </p>
+  <div class="stats">
+    <div class="stat"><b>8</b><span>模块（7 服务 + 前端）</span></div>
+    <div class="stat"><b>92</b><span>REST 接口</span></div>
+    <div class="stat"><b>18</b><span>图节点</span></div>
+    <div class="stat"><b>46</b><span>工具</span></div>
+    <div class="stat"><b>8</b><span>中间件</span></div>
+  </div>
+</header>
+
+<nav class="tabs">
+  <a href="#structure">01 项目结构</a>
+  <a href="#flow">02 Agent 工作流</a>
+  <span class="sp"></span>
+  <button id="theme">切换深色</button>
+</nav>
+
+<main>
+
+<!-- ================= 01 项目结构 ================= -->
+<section id="structure">
+  <h2><em>01</em>项目结构</h2>
+  <p class="lede">浏览器只跟 nginx 说话。nginx 发静态文件、反代 <code>/api</code> 与 <code>/minio</code>；网关是唯一校验身份的地方；agent 是唯一带状态的服务。</p>
+
+  <div class="panel">
+    <svg viewBox="0 0 1160 570" role="img" aria-label="LifeMind 分层结构">
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--edge)"/>
+        </marker>
+      </defs>
+
+      <!-- 浏览器 -->
+      <g class="node term"><rect x="500" y="30" width="160" height="38" rx="19"/>
+        <text class="n-term" x="580" y="54">浏览器</text></g>
+      <path class="edge" d="M 580 68 L 580 96" marker-end="url(#ah)"/>
+
+      <!-- nginx -->
+      <g class="node z-entry"><rect x="330" y="100" width="500" height="66" rx="12"/>
+        <text class="n-code" x="580" y="126">nginx :8088</text>
+        <text class="n-cn" x="580" y="146">静态 dist ｜ /api 反代网关 ｜ /minio 反代 MinIO</text></g>
+      <path class="edge" d="M 580 166 L 580 196" marker-end="url(#ah)"/>
+      <text class="edge-label" x="590" y="186">/api</text>
+
+      <!-- gateway -->
+      <g class="node z-mem"><rect x="330" y="200" width="500" height="66" rx="12"/>
+        <text class="n-code" x="580" y="226">gateway :8001</text>
+        <text class="n-cn" x="580" y="246">校验 JWT · 注入 LifeMind-User-Id / -Roles / -Scopes</text></g>
+
+      <!-- 网关 → 服务总线 -->
+      <path class="edge" d="M 580 266 L 580 300"/>
+      <path class="edge" d="M 120 300 L 1040 300"/>
+      <text class="edge-label" x="596" y="292">lb:// 服务发现</text>
+      <path class="edge" d="M 120 300 L 120 336" marker-end="url(#ah)"/>
+      <path class="edge" d="M 304 300 L 304 336" marker-end="url(#ah)"/>
+      <path class="edge" d="M 488 300 L 488 336" marker-end="url(#ah)"/>
+      <path class="edge" d="M 672 300 L 672 336" marker-end="url(#ah)"/>
+      <path class="edge" d="M 856 300 L 856 336" marker-end="url(#ah)"/>
+      <path class="edge" d="M 1040 300 L 1040 336" marker-end="url(#ah)"/>
+
+      <!-- 六个服务 -->
+      <g class="node z-task"><rect x="35" y="340" width="170" height="76" rx="10"/>
+        <text class="n-code" x="120" y="364">account</text>
+        <text class="n-zone" x="120" y="380">:8002</text>
+        <text class="n-cn" x="120" y="398">账号 · 插件开关</text></g>
+      <g class="node z-task"><rect x="219" y="340" width="170" height="76" rx="10"/>
+        <text class="n-code" x="304" y="364">message</text>
+        <text class="n-zone" x="304" y="380">:8003</text>
+        <text class="n-cn" x="304" y="398">通知 · 提醒投递</text></g>
+      <g class="node z-task"><rect x="403" y="340" width="170" height="76" rx="10"/>
+        <text class="n-code" x="488" y="364">schedule</text>
+        <text class="n-zone" x="488" y="380">:8005</text>
+        <text class="n-cn" x="488" y="398">日程 · 待办</text></g>
+      <g class="node z-task"><rect x="587" y="340" width="170" height="76" rx="10"/>
+        <text class="n-code" x="672" y="364">health</text>
+        <text class="n-zone" x="672" y="380">:8006</text>
+        <text class="n-cn" x="672" y="398">健康 · 情绪</text></g>
+      <g class="node z-task"><rect x="771" y="340" width="170" height="76" rx="10"/>
+        <text class="n-code" x="856" y="364">bill</text>
+        <text class="n-zone" x="856" y="380">:8007</text>
+        <text class="n-cn" x="856" y="398">账单 · 订阅</text></g>
+      <g class="node z-tool"><rect x="955" y="340" width="170" height="76" rx="10"/>
+        <text class="n-code" x="1040" y="364">agent</text>
+        <text class="n-zone" x="1040" y="380">:8004</text>
+        <text class="n-cn" x="1040" y="398">LangGraph 编排</text></g>
+
+      <!-- 服务 → 中间件：收成一条汇聚总线，避免六根竖线各自扎进数据层 -->
+      <path class="edge" d="M 120 416 L 120 436"/>
+      <path class="edge" d="M 304 416 L 304 436"/>
+      <path class="edge" d="M 488 416 L 488 436"/>
+      <path class="edge" d="M 672 416 L 672 436"/>
+      <path class="edge" d="M 856 416 L 856 436"/>
+      <path class="edge" d="M 1040 416 L 1040 436"/>
+      <path class="edge" d="M 120 436 L 1040 436"/>
+      <path class="edge" d="M 580 436 L 580 486" marker-end="url(#ah)"/>
+      <text class="edge-label" x="592" y="462">按需连接</text>
+
+      <!-- 中间件 -->
+      <g class="node z-end"><rect x="33" y="490" width="128" height="58" rx="10"/>
+        <text class="n-code" x="97" y="514">Nacos</text><text class="n-cn" x="97" y="532">注册 · 配置</text></g>
+      <g class="node z-end"><rect x="171" y="490" width="128" height="58" rx="10"/>
+        <text class="n-code" x="235" y="514">MySQL 8</text><text class="n-cn" x="235" y="532">业务数据</text></g>
+      <g class="node z-end"><rect x="309" y="490" width="128" height="58" rx="10"/>
+        <text class="n-code" x="373" y="514">PostgreSQL</text><text class="n-cn" x="373" y="532">checkpoint · store</text></g>
+      <g class="node z-end"><rect x="447" y="490" width="128" height="58" rx="10"/>
+        <text class="n-code" x="511" y="514">Redis</text><text class="n-cn" x="511" y="532">停止信号</text></g>
+      <g class="node z-end"><rect x="585" y="490" width="128" height="58" rx="10"/>
+        <text class="n-code" x="649" y="514">Milvus</text><text class="n-cn" x="649" y="532">知识库向量</text></g>
+      <g class="node z-end"><rect x="723" y="490" width="128" height="58" rx="10"/>
+        <text class="n-code" x="787" y="514">MinIO</text><text class="n-cn" x="787" y="532">头像 · 截图</text></g>
+      <g class="node z-end"><rect x="861" y="490" width="128" height="58" rx="10"/>
+        <text class="n-code" x="925" y="514">RocketMQ</text><text class="n-cn" x="925" y="532">提醒队列</text></g>
+      <g class="node z-end"><rect x="999" y="490" width="128" height="58" rx="10"/>
+        <text class="n-code" x="1063" y="514">Ollama</text><text class="n-cn" x="1063" y="532">本地模型</text></g>
+    </svg>
+  </div>
+  <p class="caption">
+    <b>两个调用方向。</b>浏览器到服务是「nginx → 网关 → 服务」，身份头只由网关写入；
+    agent 还有一条独立线，直连 <code>account</code> / <code>schedule</code> / <code>health</code> / <code>bill</code>，
+    把网关注入的身份头原样透传，不经网关（图中为了不压住主线没有画出，见 <code>app/client/</code>）。
+  </p>
+
+  <div class="grid2">
+    <div class="panel">
+      <pre class="tree"><span class="d">LifeMind/</span>
+├── <span class="n">life-mind-gateway/</span>      <span class="c">网关 · 8001 · 路由 / JWT / 身份注入</span>
+├── <span class="n">life-mind-account/</span>      <span class="c">账号与插件 · 8002</span>
+├── <span class="n">life-mind-message/</span>      <span class="c">通知与提醒投递 · 8003</span>
+├── <span class="n">life-mind-schedule/</span>     <span class="c">日程与待办 · 8005</span>
+├── <span class="n">life-mind-health/</span>       <span class="c">健康与情绪 · 8006</span>
+├── <span class="n">life-mind-bill/</span>         <span class="c">账单与订阅 · 8007</span>
+├── <span class="d">life-mind-agent/</span>        <span class="c">Python · 8004</span>
+│   ├── <span class="d">app/agent/</span>          <span class="c">图定义 · 节点 · 条件边</span>
+│   │   └── <span class="d">tools/</span>          <span class="c">46 个工具，按插件分包</span>
+│   ├── <span class="d">app/rag/</span>            <span class="c">memory 会话记忆 + kb 知识库</span>
+│   ├── <span class="d">app/client/</span>         <span class="c">直连业务服务的 HTTP 客户端</span>
+│   └── <span class="d">sql/</span>               <span class="c">建表脚本</span>
+└── <span class="d">life-mind-web/</span>          <span class="c">Vue 3 · 8088</span>
+    ├── <span class="d">src/views/</span>         <span class="c">外壳 · 会话栏 · 对话列 · 工作区</span>
+    ├── <span class="d">src/plugins/</span>       <span class="c">日程 / 账单 / 健康 / 知识库面板</span>
+    ├── <span class="d">src/core/</span>          <span class="c">store · viewport · 插件注册表</span>
+    ├── <span class="d">nginx/</span>             <span class="c">配置模板</span>
+    └── <span class="d">scripts/serve.mjs</span>  <span class="c">构建 → 同步产物 → 起 nginx</span></pre>
+    </div>
+
+    <div class="panel">
+      <pre class="tree"><span class="c"># 前端只跟一个源说话</span>
+<span class="n">GET  /</span>                <span class="c">→ dist/index.html</span>
+<span class="n">GET  /assets/*</span>        <span class="c">→ 带 hash，缓存一年</span>
+<span class="n">ANY  /api/**</span>          <span class="c">→ gateway :8001</span>
+<span class="n">GET  /minio/**</span>        <span class="c">→ MinIO :9000</span>
+
+<span class="c"># 身份头（只由网关注入，下游拒收前端传的 userId）</span>
+<span class="n">LifeMind-User-Id</span>      <span class="c">用户 id</span>
+<span class="n">LifeMind-User-Roles</span>   <span class="c">角色</span>
+<span class="n">LifeMind-User-Scopes</span>  <span class="c">数据范围</span>
+<span class="n">LifeMind-User-Plugins</span> <span class="c">已启用插件（agent 读它决定工具集）</span>
+
+<span class="c"># 数据落在哪</span>
+<span class="n">MySQL</span>        <span class="c">六个库：account / agent / message</span>
+             <span class="c">schedule / health / bill</span>
+<span class="n">PostgreSQL</span>   <span class="c">LangGraph checkpoint 与 store</span>
+<span class="n">Milvus</span>       <span class="c">一会话一集合，维度 2560</span>
+<span class="n">Redis</span>        <span class="c">lm:agent:stop:{cid}</span></pre>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 02 Agent 工作流 ================= -->
+<section id="flow">
+  <h2><em>02</em>Agent 工作流</h2>
+  <p class="lede">
+    主干是一条竖线，从入场到落库一路向下；分支全部走独立泳道，回边绕外侧，任意两条线都不交叠。
+    数字 N1–N18 是按执行顺序编的，不是代码里的注册顺序。
+  </p>
+
+  <div class="toolbar">
+    <button id="out">缩小 −</button><span class="scale" id="scale">100%</span><button id="in">放大 +</button>
+    <button id="fit">适应窗口</button><button id="reset">重置</button>
+    <span class="sp"></span>
+    <button id="dl">下载 SVG</button>
+  </div>
+
+  <div class="legend">
+    <span><i style="background:var(--entry);border-color:var(--entry-s)"></i>① 入口与分流</span>
+    <span><i style="background:var(--mem);border-color:var(--mem-s)"></i>② 记忆装配</span>
+    <span><i style="background:var(--task);border-color:var(--task-s)"></i>③ 任务转化</span>
+    <span><i style="background:var(--tool);border-color:var(--tool-s)"></i>④ 工具与确认</span>
+    <span><i style="background:var(--end);border-color:var(--end-s)"></i>⑤ 收尾与回复</span>
+    <span><i style="background:var(--viol);border-color:var(--viol-s)"></i>⛔ 违规 / 中断</span>
+    <span style="color:var(--muted)">实线 = 主流程 ｜ 虚线 = 回边 ｜ 红虚线 = 停止信号</span>
+  </div>
+
+  <div class="viewport" id="viewport">
+    <svg id="flowSvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1380 1600" width="1380" height="1600" role="img" aria-label="LifeMind Agent 工作流">
+      <rect class="canvas" x="0" y="0" width="1380" height="1600"/>
+
+      <!-- ===== 边：先画，节点压在上面 ===== -->
+      <!-- 主干入场 -->
+      <path class="edge" d="M 470 64 L 470 84"/>
+      <path class="arrowhead" d="M 470 88 l -4.5 -8 l 9 0 z"/>
+
+      <path class="edge" d="M 470 148 L 470 174"/>
+      <path class="arrowhead" d="M 470 178 l -4.5 -8 l 9 0 z"/>
+
+      <path class="edge" d="M 470 238 L 470 264"/>
+      <path class="arrowhead" d="M 470 268 l -4.5 -8 l 9 0 z"/>
+
+      <path class="edge" d="M 470 328 L 470 354"/>
+      <path class="arrowhead" d="M 470 358 l -4.5 -8 l 9 0 z"/>
+
+      <!-- gate 分流 -->
+      <path class="edge" d="M 370 388 L 228 388"/>
+      <path class="arrowhead" d="M 220 388 l 8 -4.5 l 0 9 z"/>
+      <g class="badge"><circle cx="300" cy="388" r="10"/><text x="300" y="391.5">0</text></g>
+      <text class="edge-label viol" x="300" y="370" text-anchor="middle">违规</text>
+
+      <path class="edge" d="M 470 418 L 470 454"/>
+      <path class="arrowhead" d="M 470 458 l -4.5 -8 l 9 0 z"/>
+      <g class="badge"><circle cx="470" cy="436" r="10"/><text x="470" y="439.5">1·2</text></g>
+      <text class="edge-label" x="488" y="440">正常</text>
+
+      <!-- 违规直达落库（左侧远泳道） -->
+      <path class="edge" d="M 120 418 L 120 1354 Q 120 1362 128 1362 L 362 1362"/>
+      <path class="arrowhead" d="M 370 1362 l -8 -4.5 l 0 9 z"/>
+      <text class="edge-label viol" x="132" y="1206">违规直达落库</text>
+
+      <!-- 记忆装配 -->
+      <path class="edge" d="M 470 518 L 470 554"/>
+      <path class="arrowhead" d="M 470 558 l -4.5 -8 l 9 0 z"/>
+
+      <!-- context_build → planner -->
+      <path class="edge" d="M 570 590 L 872 590"/>
+      <path class="arrowhead" d="M 880 590 l -8 -4.5 l 0 9 z"/>
+      <text class="edge-label hot" x="725" y="581" text-anchor="middle">type=2 · 任务</text>
+
+      <!-- context_build → responder（左侧近泳道，纯对话捷径） -->
+      <path class="edge" d="M 370 578 L 348 578 Q 340 578 340 586 L 340 1264 Q 340 1272 348 1272 L 362 1272"/>
+      <path class="arrowhead" d="M 370 1272 l -8 -4.5 l 0 9 z"/>
+      <text class="edge-label" x="352" y="646">type=1 · 纯对话</text>
+
+      <!-- 任务链 -->
+      <path class="edge" d="M 980 618 L 980 654"/>
+      <path class="arrowhead" d="M 980 658 l -4.5 -8 l 9 0 z"/>
+
+      <path class="edge" d="M 980 718 L 980 754"/>
+      <path class="arrowhead" d="M 980 758 l -4.5 -8 l 9 0 z"/>
+
+      <!-- llm → approval -->
+      <path class="edge" d="M 980 818 L 980 854"/>
+      <path class="arrowhead" d="M 980 858 l -4.5 -8 l 9 0 z"/>
+      <text class="edge-label" x="992" y="842">有 tool_calls</text>
+
+      <!-- approval → run_tool -->
+      <path class="edge" d="M 980 918 L 980 954"/>
+      <path class="arrowhead" d="M 980 958 l -4.5 -8 l 9 0 z"/>
+      <text class="edge-label" x="992" y="942">用户确认</text>
+
+      <!-- run_tool → llm（右侧内泳道回边） -->
+      <path class="edge loop" d="M 1080 988 L 1122 988 Q 1130 988 1130 980 L 1130 808 Q 1130 800 1122 800 L 1088 800"/>
+      <path class="arrowhead" d="M 1080 800 l 8 -4.5 l 0 9 z"/>
+      <text class="edge-label" x="1160" y="900" text-anchor="middle" transform="rotate(-90 1160 900)">回填 ToolMessage</text>
+
+      <!-- llm → check_step（左内侧绕行） -->
+      <path class="edge" d="M 880 775 L 848 775 Q 840 775 840 783 L 840 1067 Q 840 1075 848 1075 L 872 1075"/>
+      <path class="arrowhead" d="M 880 1075 l -8 -4.5 l 0 9 z"/>
+      <text class="edge-label" x="832" y="1040" text-anchor="end">无 tool_calls</text>
+
+      <!-- check_step → assemble（外侧泳道回边） -->
+      <path class="edge loop" d="M 1080 1075 L 1202 1075 Q 1210 1075 1210 1067 L 1210 696 Q 1210 688 1202 688 L 1088 688"/>
+      <path class="arrowhead" d="M 1080 688 l 8 -4.5 l 0 9 z"/>
+      <text class="edge-label" x="1145" y="708" text-anchor="middle">还有任务</text>
+
+      <!-- check_step → finalize -->
+      <path class="edge" d="M 980 1118 L 980 1154"/>
+      <path class="arrowhead" d="M 980 1158 l -4.5 -8 l 9 0 z"/>
+      <text class="edge-label" x="992" y="1142">没了</text>
+
+      <!-- finalize → responder -->
+      <path class="edge" d="M 980 1218 L 980 1227 Q 980 1235 972 1235 L 478 1235 Q 470 1235 470 1243 L 470 1254"/>
+      <path class="arrowhead" d="M 470 1258 l -4.5 -8 l 9 0 z"/>
+
+      <!-- responder → save_ai → compress → END -->
+      <path class="edge" d="M 470 1318 L 470 1344"/>
+      <path class="arrowhead" d="M 470 1348 l -4.5 -8 l 9 0 z"/>
+
+      <path class="edge" d="M 470 1408 L 470 1434"/>
+      <path class="arrowhead" d="M 470 1438 l -4.5 -8 l 9 0 z"/>
+
+      <path class="edge" d="M 470 1498 L 470 1524"/>
+      <path class="arrowhead" d="M 470 1528 l -4.5 -8 l 9 0 z"/>
+
+      <!-- 无任务 / 装配失败 → responder（最右泳道） -->
+      <path class="edge" d="M 1080 578 L 1282 578 Q 1290 578 1290 586 L 1290 1292 Q 1290 1300 1282 1300 L 578 1300"/>
+      <path class="arrowhead" d="M 570 1300 l 8 -4.5 l 0 9 z"/>
+      <circle cx="1290" cy="668" r="3.2" fill="var(--edge)"/>
+      <path class="edge" d="M 1080 668 L 1286 668"/>
+      <text class="edge-label" x="1284" y="1266" text-anchor="end">无任务 / 装配失败 → 直接出回复</text>
+
+      <!-- 中断 → 落库 -->
+      <path class="edge stop" d="M 880 1378 L 578 1378"/>
+      <path class="arrowhead stop" d="M 570 1378 l 8 -4.5 l 0 9 z"/>
+      <text class="edge-label viol" x="725" y="1370" text-anchor="middle">中断链独占落库</text>
+
+      <path class="edge stop" d="M 1120 1378 L 1088 1378"/>
+      <path class="arrowhead stop" d="M 1080 1378 l 8 -4.5 l 0 9 z"/>
+
+      <!-- ===== 节点 ===== -->
+      <g class="node term"><rect x="422" y="30" width="96" height="34" rx="17"/>
+        <text class="n-term" x="470" y="52">START</text></g>
+
+      <g class="node z-entry"><title>save_human_session_memory · 落库用户消息</title>
+        <rect x="370" y="88" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="470" y="105">① 入口与分流</text>
+        <text class="n-code" x="470" y="124">save_human_session_memory</text>
+        <text class="n-cn" x="470" y="140">落库用户消息</text>
+        <g class="seq"><circle cx="370" cy="88" r="12"/><text x="370" y="91.5">1</text></g></g>
+
+      <g class="node z-entry"><title>generate_task_bind_id · 生成本轮任务号</title>
+        <rect x="370" y="178" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="470" y="195">① 入口与分流</text>
+        <text class="n-code" x="470" y="214">generate_task_bind_id</text>
+        <text class="n-cn" x="470" y="230">生成本轮任务号</text>
+        <g class="seq"><circle cx="370" cy="178" r="12"/><text x="370" y="181.5">2</text></g></g>
+
+      <g class="node z-entry"><title>load_plugin_context · 读已启用插件与提示词</title>
+        <rect x="370" y="268" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="470" y="285">① 入口与分流</text>
+        <text class="n-code" x="470" y="304">load_plugin_context</text>
+        <text class="n-cn" x="470" y="320">读插件能力与提示词</text>
+        <g class="seq"><circle cx="370" cy="268" r="12"/><text x="370" y="271.5">3</text></g></g>
+
+      <g class="node z-entry"><title>gate · 小模型判意图：0 违规 / 1 纯对话 / 2 要干活</title>
+        <rect x="370" y="358" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="470" y="375">① 入口与分流</text>
+        <text class="n-code" x="470" y="394">gate</text>
+        <text class="n-cn" x="470" y="410">判意图：0 / 1 / 2</text>
+        <g class="seq"><circle cx="370" cy="358" r="12"/><text x="370" y="361.5">4</text></g></g>
+
+      <g class="node z-viol"><title>violation_reply · 违规单独出口</title>
+        <rect x="20" y="358" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="120" y="375">⛔ 违规分支</text>
+        <text class="n-code" x="120" y="394">violation_reply</text>
+        <text class="n-cn" x="120" y="410">违规回复</text>
+        <g class="seq"><circle cx="20" cy="358" r="12"/><text x="20" y="361.5">5</text></g></g>
+
+      <g class="node z-mem"><title>relevant_user_memories · 取跨会话用户记忆</title>
+        <rect x="370" y="458" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="470" y="475">② 记忆装配</text>
+        <text class="n-code" x="470" y="494">relevant_user_memories</text>
+        <text class="n-cn" x="470" y="510">取用户级长期记忆</text>
+        <g class="seq"><circle cx="370" cy="458" r="12"/><text x="370" y="461.5">6</text></g></g>
+
+      <g class="node z-mem"><title>context_build · 拼系统提示词</title>
+        <rect x="370" y="558" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="470" y="575">② 记忆装配</text>
+        <text class="n-code" x="470" y="594">context_build</text>
+        <text class="n-cn" x="470" y="610">拼系统提示词</text>
+        <g class="seq"><circle cx="370" cy="558" r="12"/><text x="370" y="561.5">7</text></g></g>
+
+      <g class="node z-task"><title>planner · 拆成有序任务清单</title>
+        <rect x="880" y="558" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="980" y="575">③ 任务转化</text>
+        <text class="n-code" x="980" y="594">planner</text>
+        <text class="n-cn" x="980" y="610">拆任务清单</text>
+        <g class="seq"><circle cx="880" cy="558" r="12"/><text x="880" y="561.5">8</text></g></g>
+
+      <g class="node z-task"><title>assemble · 取下一条任务装配上下文</title>
+        <rect x="880" y="658" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="980" y="675">③ 任务转化</text>
+        <text class="n-code" x="980" y="694">assemble</text>
+        <text class="n-cn" x="980" y="710">取下一条任务</text>
+        <g class="seq"><circle cx="880" cy="658" r="12"/><text x="880" y="661.5">9</text></g></g>
+
+      <g class="node z-task"><title>llm_node · 执行模型，可产工具调用</title>
+        <rect x="880" y="758" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="980" y="775">③ 任务转化</text>
+        <text class="n-code" x="980" y="794">llm_node</text>
+        <text class="n-cn" x="980" y="810">执行模型</text>
+        <g class="seq"><circle cx="880" cy="758" r="12"/><text x="880" y="761.5">10</text></g></g>
+
+      <g class="node z-tool"><title>approval_gate · 写操作确认，唯一 interrupt</title>
+        <rect x="880" y="858" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="980" y="875">④ 工具与确认</text>
+        <text class="n-code" x="980" y="894">approval_gate</text>
+        <text class="n-cn" x="980" y="910">按 id 回查 · 弹确认卡</text>
+        <g class="seq"><circle cx="880" cy="858" r="12"/><text x="880" y="861.5">11</text></g></g>
+
+      <g class="node z-tool"><title>run_tool · 真正执行工具，回填 ToolMessage</title>
+        <rect x="880" y="958" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="980" y="975">④ 工具与确认</text>
+        <text class="n-code" x="980" y="994">run_tool</text>
+        <text class="n-cn" x="980" y="1010">执行工具</text>
+        <g class="seq"><circle cx="880" cy="958" r="12"/><text x="880" y="961.5">12</text></g></g>
+
+      <g class="node z-task"><title>check_step · 还有任务就回 assemble</title>
+        <rect x="880" y="1058" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="980" y="1075">③ 任务转化</text>
+        <text class="n-code" x="980" y="1094">check_step</text>
+        <text class="n-cn" x="980" y="1110">检查是否还有任务</text>
+        <g class="seq"><circle cx="880" cy="1058" r="12"/><text x="880" y="1061.5">13</text></g></g>
+
+      <g class="node z-end"><title>finalize · 任务收尾</title>
+        <rect x="880" y="1158" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="980" y="1175">⑤ 收尾与回复</text>
+        <text class="n-code" x="980" y="1194">finalize</text>
+        <text class="n-cn" x="980" y="1210">任务收尾</text>
+        <g class="seq"><circle cx="880" cy="1158" r="12"/><text x="880" y="1161.5">14</text></g></g>
+
+      <g class="node z-end"><title>responder · 组织回复，不绑任何工具</title>
+        <rect x="370" y="1258" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="470" y="1275">⑤ 收尾与回复</text>
+        <text class="n-code" x="470" y="1294">responder</text>
+        <text class="n-cn" x="470" y="1310">组织回复（无工具）</text>
+        <g class="seq"><circle cx="370" cy="1258" r="12"/><text x="370" y="1261.5">15</text></g></g>
+
+      <g class="node z-end"><title>save_ai_session_memory · 落库回复</title>
+        <rect x="370" y="1348" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="470" y="1365">⑤ 收尾与回复</text>
+        <text class="n-code" x="470" y="1384">save_ai_session_memory</text>
+        <text class="n-cn" x="470" y="1400">落库回复</text>
+        <g class="seq"><circle cx="370" cy="1348" r="12"/><text x="370" y="1351.5">16</text></g></g>
+
+      <g class="node z-end"><title>compress_conversation · 超长时压缩历史</title>
+        <rect x="370" y="1438" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="470" y="1455">⑤ 收尾与回复</text>
+        <text class="n-code" x="470" y="1474">compress_conversation</text>
+        <text class="n-cn" x="470" y="1490">超长时压缩历史</text>
+        <g class="seq"><circle cx="370" cy="1438" r="12"/><text x="370" y="1441.5">17</text></g></g>
+
+      <g class="node term"><rect x="422" y="1528" width="96" height="34" rx="17"/>
+        <text class="n-term" x="470" y="1550">END</text></g>
+
+      <g class="node z-stop"><title>interrupt_graph_node · 停止信号命中后收尾</title>
+        <rect x="880" y="1348" width="200" height="60" rx="10"/>
+        <text class="n-zone" x="980" y="1365">⏹ 中断处理</text>
+        <text class="n-code" x="980" y="1384">interrupt_graph_node</text>
+        <text class="n-cn" x="980" y="1400">清停止标记 · 任务置中断</text>
+        <g class="seq"><circle cx="880" cy="1348" r="12"/><text x="880" y="1351.5">18</text></g></g>
+
+      <!-- 停止信号源 -->
+      <g><rect class="pill" x="1120" y="1361" width="200" height="34" rx="17"/>
+        <text class="pill-t" x="1220" y="1383">⏹ 停止信号 · Redis</text></g>
+      <text class="edge-label" x="1220" y="1418" text-anchor="middle">gate / planner / llm / responder</text>
+      <text class="edge-label" x="1220" y="1434" text-anchor="middle">任一处读到即跳转</text>
+    </svg>
+  </div>
+
+  <div class="cards">
+    <div class="card"><h3><i style="background:var(--viol);border-color:var(--viol-s)"></i>三条主路径</h3>
+      <p><b>违规（0）</b>：gate 直接送 <code>violation_reply</code>，不取记忆、不进任务链，沿最左泳道直达落库。</p>
+      <p><b>纯对话（1）</b>：<code>context_build</code> 之后拐去 <code>responder</code>，<code>responder</code> 不绑工具，所以纯对话永远调不了工具、也搜不了网。</p>
+      <p><b>任务（2）</b>：<code>planner → assemble → llm_node</code>，进入执行环。</p>
+    </div>
+    <div class="card"><h3><i style="background:var(--tool);border-color:var(--tool-s)"></i>执行环：三次进出</h3>
+      <p><code>llm_node</code> 产出 tool_calls → <code>approval_gate</code> 弹确认卡 → 用户点了 → <code>run_tool</code> 执行 → 结果回填成 <code>ToolMessage</code> → 回到 <code>llm_node</code>。一条任务可能来回多次。</p>
+      <p>没有 tool_calls 就从左侧绕到 <code>check_step</code>；还有任务回 <code>assemble</code>（最外泳道），没有就去 <code>finalize</code>。</p>
+    </div>
+    <div class="card"><h3><i style="background:var(--task);border-color:var(--task-s)"></i>两条回落边</h3>
+      <p><code>planner</code> 拆不出任务时把 type 改回 1；<code>assemble</code> 在库里找不到 pending 行时 <code>running_task_id</code> 为空。两种情况都送 <code>responder</code>，合并成最右那条泳道。</p>
+      <p>没有这条回落，执行模型会拿到「你正在执行一条已规划任务」却没有任何目标，然后自己编一个工具调用出来。</p>
+    </div>
+    <div class="card"><h3><i style="background:var(--viol);border-color:var(--viol-s)"></i>停止是两段式的</h3>
+      <p>前端点停止只往 Redis 写 <code>lm:agent:stop:{cid}</code>，<b>不 abort SSE</b>。四个检查点读到标记后 <code>Command(goto=interrupt_graph_node)</code>，前端继续等 done 帧。</p>
+      <p><code>Command</code> 不会删节点原有出边，所以每个条件边看到 <code>interrupted</code> 必须返回 <code>END</code> 截断正常链，否则会并行落两条回复。</p>
+    </div>
+    <div class="card"><h3><i style="background:var(--mem);border-color:var(--mem-s)"></i>插件决定工具可见性</h3>
+      <p><code>load_plugin_context</code> 每轮读一次已启用插件，把能力说明书写进 State。用户没启用的插件，它的工具描述根本不会出现在提示词里——不是靠模型自觉不调。</p>
+    </div>
+    <div class="card"><h3><i style="background:var(--entry);border-color:var(--entry-s)"></i>18 个节点怎么数</h3>
+      <p>N1–N17 是业务主干与收尾，N18 是中断出口。<code>route_after_*</code> 这 7 个条件边函数不是节点，图里用分支点上的小圆标表示，没有画成方框。</p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  依据 <code>life-mind-agent/app/agent/graph.py</code> 与 <code>nodes.py</code> 的当前实现绘制 · 18 个 <code>add_node</code>、7 个条件边函数、46 个工具（日程 21 / 账单 21 / 健康 4）<br>
+  图中所有连线均为正交走线，转角 8px 圆角；分支各占一条独立泳道，不存在两线交叠。
+</footer>
+
+<script>
+(function(){
+  const svg = document.getElementById('flowSvg');
+  const vp = document.getElementById('viewport');
+  const lab = document.getElementById('scale');
+  const W = 1380, H = 1600;
+  let s = 1;
+  // 缩放走 width/height 属性而不是 transform：transform 不改变布局盒，
+  // 缩小后容器仍按原尺寸留白，右侧和底部会挂着没用的滚动条。
+  function apply(){
+    svg.setAttribute('width', Math.round(W * s));
+    svg.setAttribute('height', Math.round(H * s));
+    lab.textContent = Math.round(s * 100) + '%';
+  }
+
+  document.getElementById('in').onclick  = () => { s = Math.min(s + .1, 2.5); apply(); };
+  document.getElementById('out').onclick = () => { s = Math.max(s - .1, .3); apply(); };
+  document.getElementById('reset').onclick = () => { s = 1; apply(); };
+  document.getElementById('fit').onclick = () => {
+    s = Math.min((vp.clientWidth - 32) / W, (window.innerHeight - 160) / H, 1);
+    s = Math.max(s, .25);
+    apply();
+  };
+
+  // 默认按容器宽度铺满（最多 100%），省得一开始就横着滚动
+  function fitWidth(){
+    s = Math.min((vp.clientWidth - 32) / W, 1);
+    s = Math.max(s, .35);
+    apply();
+  }
+  fitWidth();
+  window.addEventListener('resize', () => { if (s <= 1) fitWidth(); });
+
+  document.getElementById('theme').onclick = (e) => {
+    const dark = document.body.classList.toggle('dark');
+    e.target.textContent = dark ? '切换浅色' : '切换深色';
+  };
+
+  document.getElementById('dl').onclick = () => {
+    const clone = svg.cloneNode(true);
+    clone.setAttribute('width', W);
+    clone.setAttribute('height', H);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    const css = getComputedStyle(document.documentElement);
+    const vars = ['--canvas','--edge','--entry','--entry-s','--mem','--mem-s','--task','--task-s',
+                  '--tool','--tool-s','--end','--end-s','--viol','--viol-s','--term','--term-s',
+                  '--node-text','--node-sub','--panel','--muted','--ink-soft'];
+    const style = document.createElementNS('http://www.w3.org/2000/svg','style');
+    style.textContent = ':root{' + vars.map(v => v + ':' + css.getPropertyValue(v).trim()).join(';') + '}'
+      + '.edge{fill:none;stroke:var(--edge);stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}'
+      + '.edge.loop{stroke-dasharray:6 5}.edge.stop{stroke:var(--viol-s);stroke-width:1.5;stroke-dasharray:3 4}'
+      + '.arrowhead{fill:var(--edge)}.arrowhead.stop{fill:var(--viol-s)}'
+      + '.edge-label{font-size:10.5px;fill:var(--muted);font-family:system-ui,sans-serif}'
+      + '.edge-label.viol{fill:var(--viol-s)}.edge-label.hot{fill:var(--task-s)}'
+      + '.badge circle{fill:var(--panel);stroke:var(--edge);stroke-width:1.3}'
+      + '.badge text{font-size:9.5px;font-weight:700;fill:var(--ink-soft);text-anchor:middle;font-family:ui-monospace,monospace}'
+      + '.node rect{stroke-width:1.5}'
+      + '.node.z-entry rect{fill:var(--entry);stroke:var(--entry-s)}'
+      + '.node.z-mem rect{fill:var(--mem);stroke:var(--mem-s)}'
+      + '.node.z-task rect{fill:var(--task);stroke:var(--task-s)}'
+      + '.node.z-tool rect{fill:var(--tool);stroke:var(--tool-s)}'
+      + '.node.z-end rect{fill:var(--end);stroke:var(--end-s)}'
+      + '.node.z-viol rect{fill:var(--viol);stroke:var(--viol-s)}'
+      + '.node.z-stop rect{fill:var(--viol);stroke:var(--viol-s);stroke-dasharray:5 3}'
+      + '.node.term rect{fill:var(--term);stroke:var(--term-s)}'
+      + '.n-zone{font-size:9.5px;fill:var(--node-sub);text-anchor:middle}'
+      + '.n-code{font-size:11.5px;font-weight:600;fill:var(--node-text);text-anchor:middle;font-family:ui-monospace,monospace}'
+      + '.n-cn{font-size:10.5px;fill:var(--node-sub);text-anchor:middle}'
+      + '.n-term{font-size:12px;font-weight:600;fill:var(--node-text);text-anchor:middle;letter-spacing:1px;font-family:ui-monospace,monospace}'
+      + '.seq circle{fill:var(--panel);stroke:var(--edge);stroke-width:1.2}'
+      + '.seq text{font-size:9px;font-weight:700;fill:var(--ink-soft);text-anchor:middle;font-family:ui-monospace,monospace}'
+      + '.pill{fill:var(--panel);stroke:var(--viol-s);stroke-width:1.4;stroke-dasharray:4 3}'
+      + '.pill-t{font-size:10.5px;fill:var(--viol-s);text-anchor:middle}'
+      + '.canvas{fill:var(--canvas)}';
+    clone.insertBefore(style, clone.firstChild);
+    const xml = new XMLSerializer().serializeToString(clone);
+    const blob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'lifemind-agent-workflow.svg';
+    a.click();
+  };
+})();
+</script>
+</body>
+</html>
